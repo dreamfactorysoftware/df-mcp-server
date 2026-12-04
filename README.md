@@ -399,6 +399,13 @@ The client discovers the OAuth endpoints via `/.well-known/oauth-authorization-s
 registers dynamically, and opens the DreamFactory login page; after login it receives a bearer
 token and can call `tools/list` / `tools/call`.
 
+Dynamic registration is open to anyone, so it registers a **public client**: the response carries
+no `client_secret` (`token_endpoint_auth_method: none`), and the token endpoint then requires PKCE
+with `S256` (`plain` is refused). A public client's refresh token is rotated on every refresh. The
+service's `oauth_client_secret` is only for clients an administrator configures by hand (for
+example, clients that cannot register dynamically); such a client may skip PKCE but must send the
+secret, and a wrong secret is always refused.
+
 First-party callers with a DreamFactory session token can skip OAuth:
 
 ```
