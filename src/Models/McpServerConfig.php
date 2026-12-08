@@ -33,6 +33,11 @@ class McpServerConfig extends BaseServiceConfigModel
         'allow_writes',
     ];
 
+    /** Encrypted at rest, masked in API responses (same as OAuthConfig::client_secret). */
+    protected $encrypted = ['oauth_client_secret'];
+
+    protected $protected = ['oauth_client_secret'];
+
     protected $casts = [
         'service_id' => 'integer',
         'app_id' => 'integer',
