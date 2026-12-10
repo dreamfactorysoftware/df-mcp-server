@@ -87,10 +87,15 @@ class McpOAuthAccessToken extends Model
     }
 
     /**
-     * Refresh the token (generate new access token, keep refresh token)
+     * Refresh the token: a new access token, and with $rotateRefreshToken a
+     * new refresh token as well (public clients, which have no secret to
+     * bind the refresh token to). The refresh token's expiry is unchanged.
      */
-    public function refresh(): self
+    public function refresh(bool $rotateRefreshToken = false): self
     {
+        if ($rotateRefreshToken) {
+            $this->refresh_token = bin2hex(random_bytes(32));
+        }
         $this->access_token = bin2hex(random_bytes(32));
         $this->expires_at = Carbon::now()->addHours(self::ACCESS_TOKEN_LIFETIME_HOURS);
         $this->save();

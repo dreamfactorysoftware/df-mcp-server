@@ -7,6 +7,7 @@ use DreamFactory\Core\McpServer\Models\McpOAuthAccessToken;
 use DreamFactory\Core\McpServer\Models\McpOAuthAuthorizationCode;
 use DreamFactory\Core\McpServer\Models\McpOAuthClient;
 use DreamFactory\Core\McpServer\Models\McpServerConfig;
+use DreamFactory\Core\McpServer\Utility\OAuthClientPolicy;
 use DreamFactory\Core\Enums\Verbs;
 use DreamFactory\Core\Utility\JWTUtilities;
 use DreamFactory\Core\Utility\Session as DfSession;
@@ -78,8 +79,10 @@ class McpOAuthController extends Controller
             'registration_endpoint' => "{$baseUrl}/mcp/{$mcpService}/register",
             'response_types_supported' => ['code'],
             'grant_types_supported' => ['authorization_code', 'refresh_token'],
-            'token_endpoint_auth_methods_supported' => ['client_secret_post'],
-            'code_challenge_methods_supported' => ['S256', 'plain'],
+            // 'none' (public client + PKCE) is what dynamic registration hands
+            // out; client_secret_post is for clients an administrator configures.
+            'token_endpoint_auth_methods_supported' => ['none', 'client_secret_post'],
+            'code_challenge_methods_supported' => [OAuthClientPolicy::S256],
             'scopes_supported' => self::SUPPORTED_SCOPES,
         ]);
     }
@@ -149,16 +152,20 @@ class McpOAuthController extends Controller
             'service' => $mcpService,
         ]);
 
-        // Return registration response per RFC 7591
-        // Include client_secret for MCP clients (required for token exchange)
+        // Return registration response per RFC 7591.
+        // This endpoint is unauthenticated and every client of the service
+        // shares one client_id, so a secret returned here would be handed to
+        // anyone who asks. Register a public client instead: no client_secret,
+        // token_endpoint_auth_method "none", PKCE S256 required at the token
+        // endpoint. The service's configured secret is only for clients an
+        // administrator sets up by hand.
         return response()->json([
             'client_id' => $serviceConfig['oauth_client_id'],
-            'client_secret' => $serviceConfig['oauth_client_secret'],
             'client_name' => $clientName,
             'redirect_uris' => array_values($validatedRedirectUris),
             'grant_types' => ['authorization_code', 'refresh_token'],
             'response_types' => ['code'],
-            'token_endpoint_auth_method' => 'client_secret_post',
+            'token_endpoint_auth_method' => 'none',
             'scope' => 'mcp:tools mcp:resources mcp:prompts',
         ]);
     }
@@ -180,6 +187,17 @@ class McpOAuthController extends Controller
         // Validate response_type
         if ($responseType !== 'code') {
             return $this->errorResponse('unsupported_response_type', 'Only code response type is supported');
+        }
+
+        // PKCE: a challenge, if sent, must be S256 (plain adds nothing). With
+        // no challenge the token endpoint will demand the client_secret, which
+        // dynamically registered clients never receive.
+        if ($pkceError = OAuthClientPolicy::challengeError($codeChallenge, $codeChallengeMethod)) {
+            return $this->errorResponse('invalid_request', $pkceError);
+        }
+        if (empty($codeChallenge)) {
+            $codeChallenge = null;
+            $codeChallengeMethod = null;
         }
 
         // Validate client_id is provided
@@ -280,7 +298,7 @@ class McpOAuthController extends Controller
                 'user_id' => $existingSession['id'],
                 'redirect_uri' => $redirectUri,
                 'code_challenge' => $codeChallenge,
-                'code_challenge_method' => $codeChallengeMethod ?: 'S256',
+                'code_challenge_method' => $codeChallengeMethod,
                 'scope' => $scope,
                 'df_session_token' => $existingSession['session_token'],
                 'user_email' => $existingSession['email'],
@@ -413,6 +431,16 @@ class McpOAuthController extends Controller
 
         if (empty($email) || empty($password)) {
             return $this->errorResponse('invalid_request', 'Email and password are required');
+        }
+
+        // The form posts the PKCE challenge back from the browser: hold it to
+        // the same rule as authorizeGet.
+        if ($pkceError = OAuthClientPolicy::challengeError($codeChallenge, $codeChallengeMethod)) {
+            return $this->errorResponse('invalid_request', $pkceError);
+        }
+        if (empty($codeChallenge)) {
+            $codeChallenge = null;
+            $codeChallengeMethod = null;
         }
 
         // Validate client_id and redirect_uri BEFORE issuing an authorization
@@ -667,6 +695,18 @@ class McpOAuthController extends Controller
             ], 400);
         }
 
+        // The custom login page posts the challenge back; this endpoint always
+        // stores it as S256, so it must be a well-formed S256 challenge.
+        if ($pkceError = OAuthClientPolicy::challengeError($codeChallenge, OAuthClientPolicy::S256)) {
+            return response()->json([
+                'error' => 'invalid_request',
+                'error_description' => $pkceError,
+            ], 400);
+        }
+        if (empty($codeChallenge)) {
+            $codeChallenge = null;
+        }
+
         // Reject empty / non-http(s) redirect_uri before any code is minted.
         // Without this an attacker with a valid DF session can mint an
         // authorization code bound to any URL (open redirect / code theft).
@@ -737,7 +777,7 @@ class McpOAuthController extends Controller
             'user_id' => $dfSession['id'],
             'redirect_uri' => $redirectUri,
             'code_challenge' => $codeChallenge,
-            'code_challenge_method' => 'S256',
+            'code_challenge_method' => $codeChallenge !== null ? OAuthClientPolicy::S256 : null,
             'scope' => $scope,
             'df_session_token' => $sessionToken,
             'user_email' => $dfSession['email'],
@@ -815,8 +855,11 @@ class McpOAuthController extends Controller
             return $this->tokenErrorResponse('invalid_client', 'Invalid client_id');
         }
 
-        // Validate client_secret
-        if (empty($clientSecret) || !hash_equals((string) $serviceConfig['oauth_client_secret'], (string) $clientSecret)) {
+        // Client authentication: no secret = public client (dynamic
+        // registration hands out none), which must use PKCE; a secret, if
+        // sent, must be the configured one.
+        $clientAuth = OAuthClientPolicy::clientAuth($clientSecret, $serviceConfig['oauth_client_secret'] ?? null);
+        if ($clientAuth === OAuthClientPolicy::AUTH_INVALID) {
             Log::warning('OAuth token: Invalid client_secret', [
                 'service' => $mcpService,
             ]);
@@ -855,11 +898,21 @@ class McpOAuthController extends Controller
             return $this->tokenErrorResponse('invalid_grant', 'Redirect URI mismatch');
         }
 
-        // Verify PKCE
-        if (!empty($authCode->code_challenge) && !$authCode->verifyCodeChallenge($codeVerifier ?? '')) {
-            Log::warning('OAuth token: PKCE verification failed');
+        // Verify PKCE: S256 only, and mandatory for public clients
+        $pkceError = OAuthClientPolicy::codeExchangeError(
+            $clientAuth,
+            $authCode->code_challenge,
+            $authCode->code_challenge_method,
+            $codeVerifier
+        );
+        if ($pkceError !== null) {
+            Log::warning('OAuth token: PKCE verification failed', [
+                'reason' => $pkceError,
+                'client_auth' => $clientAuth,
+                'service' => $mcpService,
+            ]);
             $authCode->consume();
-            return $this->tokenErrorResponse('invalid_grant', 'Invalid code_verifier');
+            return $this->tokenErrorResponse('invalid_grant', $pkceError);
         }
 
         // Create access token, named for the client that registered the
@@ -915,8 +968,10 @@ class McpOAuthController extends Controller
             return $this->tokenErrorResponse('invalid_client', 'Invalid client_id');
         }
 
-        // Validate client_secret
-        if (empty($clientSecret) || !hash_equals((string) $serviceConfig['oauth_client_secret'], (string) $clientSecret)) {
+        // A secret, if sent, must be the configured one. Public clients send
+        // none: their refresh token is the credential, so it is rotated below.
+        $clientAuth = OAuthClientPolicy::clientAuth($clientSecret, $serviceConfig['oauth_client_secret'] ?? null);
+        if ($clientAuth === OAuthClientPolicy::AUTH_INVALID) {
             return $this->tokenErrorResponse('invalid_client', 'Invalid client_secret');
         }
 
@@ -938,8 +993,10 @@ class McpOAuthController extends Controller
             return $this->tokenErrorResponse('invalid_grant', 'DreamFactory session expired');
         }
 
-        // Refresh the token
-        $token->refresh();
+        // Refresh the token. A public client's refresh token is rotated on
+        // every use (OAuth 2.1 / RFC 9700 4.14.2), so a stolen one stops
+        // working as soon as either party uses it.
+        $token->refresh($clientAuth === OAuthClientPolicy::AUTH_PUBLIC);
 
         $tokenResponse = [
             'access_token' => $token->access_token,

@@ -3,6 +3,7 @@
 namespace DreamFactory\Core\McpServer\Models;
 
 use Carbon\Carbon;
+use DreamFactory\Core\McpServer\Utility\OAuthClientPolicy;
 use Illuminate\Database\Eloquent\Model;
 
 class McpOAuthAuthorizationCode extends Model
@@ -89,21 +90,17 @@ class McpOAuthAuthorizationCode extends Model
     }
 
     /**
-     * Verify PKCE code_verifier against stored code_challenge
+     * Verify PKCE code_verifier against stored code_challenge.
+     * S256 only; a code without a challenge has nothing to verify (whether
+     * that is acceptable is OAuthClientPolicy::codeExchangeError's call).
      */
     public function verifyCodeChallenge(string $codeVerifier): bool
     {
         if (empty($this->code_challenge)) {
-            return true; // No PKCE required
+            return true;
         }
 
-        if ($this->code_challenge_method === 'S256') {
-            $computed = rtrim(strtr(base64_encode(hash('sha256', $codeVerifier, true)), '+/', '-_'), '=');
-            return hash_equals($this->code_challenge, $computed);
-        }
-
-        // Plain method
-        return hash_equals($this->code_challenge, $codeVerifier);
+        return OAuthClientPolicy::verifyChallenge($this->code_challenge, $this->code_challenge_method, $codeVerifier);
     }
 
     /**
