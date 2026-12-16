@@ -5,6 +5,7 @@ import { SessionService } from './session.service.js';
 import { isFacadeTool, lazyStateFor, type LazyDecision, type LazyMode } from './lazy.service.js';
 import { annotationsFor } from './args.js';
 import { sanitizeApiName } from './tool-utils.js';
+import { runnablesFrom, semanticToolNames } from './semantic-tools.service.js';
 import { baseTools } from './tools.service.js';
 import type { ApiConfig, CustomToolDefinition } from '../types.js';
 
@@ -22,6 +23,8 @@ export type PreviewInput = {
   serviceName?: unknown;
   _mcpConfig?: unknown;
   _mcpAvailableServices?: unknown;
+  /** semantic_tools: each database's `semantics` block as the role sees it, by service name. */
+  _mcpSemantics?: unknown;
   /** initialize.clientInfo.name to decide with (passthrough clients get the full list). */
   clientName?: unknown;
   /** Overrides _mcpConfig.lazy_mode so the UI can show "what if". */
@@ -35,7 +38,7 @@ export type PreviewTool = {
   category: 'database' | 'file' | 'custom' | 'facade' | 'global';
   /** Heuristic: the tool mutates data, so it needs more than GET on its backend. */
   write: boolean;
-  /** Backend service the tool targets (prefixed database/file tools only). */
+  /** Backend service the tool targets (prefixed database/file tools and named semantic tools). */
   service?: string;
 };
 
@@ -67,10 +70,17 @@ export async function previewCatalog(input: PreviewInput): Promise<PreviewResult
     ? parseAvailableServicesList(input._mcpAvailableServices, 'http://preview.invalid/api/v2') ?? []
     : [];
 
+  const blocks = (input._mcpSemantics && typeof input._mcpSemantics === 'object' ? input._mcpSemantics : {}) as Record<string, unknown>;
+  const semanticRunnables = config.semanticTools
+    ? apiConfigs.filter(c => c.category === 'database').flatMap(c => runnablesFrom(c.name, blocks[c.name]))
+    : [];
+  const semanticNames = semanticToolNames(semanticRunnables, apiConfigs, config.toolStyle);
+  const semantic = new Map(semanticRunnables.map((r, i) => [semanticNames[i], r.service]));
+
   const server = createServer(
     serviceName, apiConfigs, new SessionService(),
     config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites,
-    { semanticCatalog: config.semanticCatalog, compactResults: config.compactResults }
+    { semanticRunnables, semanticCatalog: config.semanticCatalog, compactResults: config.compactResults }
   );
   const client = new Client({
     name: typeof input.clientName === 'string' && input.clientName !== '' ? input.clientName : 'df-admin-preview',
@@ -89,7 +99,7 @@ export async function previewCatalog(input: PreviewInput): Promise<PreviewResult
       : { tools: advertised, bytes: JSON.stringify({ tools: advertised }).length };
     const custom = new Map((config.customTools ?? []).map(t => [t.name, t]));
     return {
-      tools: catalog.tools.map(t => classify(t, apiConfigs, custom)),
+      tools: catalog.tools.map(t => classify(t, apiConfigs, custom, semantic)),
       count: catalog.tools.length,
       bytes: catalog.bytes,
       lazy: decision,
@@ -107,7 +117,8 @@ const readOnly = (t: { name: string; annotations?: { readOnlyHint?: boolean } },
 function classify(
   t: { name: string; title?: string; description?: string; annotations?: { readOnlyHint?: boolean } },
   apiConfigs: ApiConfig[],
-  custom: Map<string, CustomToolDefinition>
+  custom: Map<string, CustomToolDefinition>,
+  semantic: Map<string, string>
 ): PreviewTool {
   const base = { name: t.name, title: t.title, description: t.description };
   if (isFacadeTool(t.name)) {
@@ -116,6 +127,9 @@ function classify(
   const c = custom.get(t.name);
   if (c) {
     return { ...base, category: 'custom', write: c.http_method ? c.http_method !== 'GET' : !readOnly(t) };
+  }
+  if (semantic.has(t.name)) {
+    return { ...base, category: 'database', write: false, service: semantic.get(t.name) };
   }
   // Longest prefix first so `sales_eu_get_tables` binds to sales_eu, not sales.
   const prefixed = apiConfigs

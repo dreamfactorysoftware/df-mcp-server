@@ -1,8 +1,8 @@
 import * as z from 'zod/v4';
 import { createHash } from 'node:crypto';
 import { DreamFactoryService } from './dreamfactory.service.js';
-import { baseTools } from './tools.service.js';
-import { createToolRegistrar, getAuth, respond, sanitizeApiName } from './tool-utils.js';
+import { baseTools, DEFAULT_GROUP_LIMIT, MAX_GROUP_LIMIT } from './tools.service.js';
+import { createToolRegistrar, getAuth, respondError, sanitizeApiName } from './tool-utils.js';
 import { lazyStateFor } from './lazy.service.js';
 const CACHE_TTL_MS = 30_000;
 /** A failed or timed-out load is remembered this long, so a slow DreamFactory does not add the fetch timeout to every request. */
@@ -95,19 +95,32 @@ function checkedParams(service, name, params, filter) {
     const kept = declared.filter(p => used.has(p.name));
     return params === undefined && kept.length === 0 ? undefined : kept;
 }
+const bareSlug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 /** Lowercase snake_case slug of an entry name. */
 export function slug(name) {
-    return name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'entry';
+    return bareSlug(name) || 'entry';
 }
 /**
  * Tool name for a runnable: `metric_<slug>` / `query_<slug>`, prefixed with the
  * service when the endpoint uses prefixed tools or exposes several databases
  * (so two databases with a "revenue" metric never collide). Capped at 64.
+ * When the name alone does not identify the entry (nothing left of it, cut at
+ * 64, or `shared` with another entry) a short hash of the entry is appended, so
+ * the same tool name never comes to mean another entry as the catalog changes.
  */
-export function toolNameFor(r, withService) {
+export function toolNameFor(r, withService, shared = false) {
     const base = `${r.kind}_${slug(r.name)}`;
     const name = withService ? `${sanitizeApiName(r.service)}_${base}` : base;
-    return name.slice(0, MAX_NAME).replace(/_+$/, '');
+    if (!shared && name.length <= MAX_NAME && bareSlug(r.name) !== '')
+        return name;
+    const hash = createHash('sha256').update(`${r.service}\n${r.kind}\n${r.name}`).digest('hex').slice(0, 8);
+    return `${name.slice(0, MAX_NAME - hash.length - 1).replace(/_+$/, '')}_${hash}`;
+}
+/** Tool name of every runnable, in the same order. */
+export function semanticToolNames(runnables, apiConfigs, toolStyle) {
+    const withService = toolStyle !== 'merged' || apiConfigs.filter(c => c.category === 'database').length > 1;
+    const names = runnables.map(r => toolNameFor(r, withService));
+    return names.map((n, i) => names.some((other, j) => j !== i && other === n) ? toolNameFor(runnables[i], withService, true) : n);
 }
 function paramField(p) {
     let f;
@@ -128,10 +141,11 @@ function paramField(p) {
     }
     if (p.description && p.type !== 'date')
         f = f.describe(p.description);
-    return p.required === false ? f.optional() : f;
+    // Always required: a declared param fills a placeholder in the filter, which cannot run without it.
+    return f;
 }
-/** Input schema: one argument per declared parameter; queries also take limit/offset. */
-export function schemaFor(r) {
+/** Input schema: one argument per declared parameter; queries also take limit/offset, and grouped metrics limit when groups are capped (compact_results). */
+export function schemaFor(r, compactResults = false) {
     const shape = {};
     for (const p of r.params ?? [])
         shape[p.name] = paramField(p);
@@ -141,31 +155,44 @@ export function schemaFor(r) {
         if (!shape.offset)
             shape.offset = z.number().int().min(0).optional().describe('Rows to skip, to page through results.');
     }
+    else if (compactResults && Array.isArray(r.arguments.group_by) && r.arguments.group_by.length > 0) {
+        shape.limit = z.number().int().min(1).max(MAX_GROUP_LIMIT).optional().describe(`Max groups to return (default ${DEFAULT_GROUP_LIMIT}, max ${MAX_GROUP_LIMIT}).`);
+    }
     return z.object(shape);
 }
 const DATE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/;
 // DreamFactory's filter parser splits on ") OR (" / ") AND (" even inside
 // quotes and has no escape for a quote, so these can never ride in a value.
 const UNSAFE_CHARS = /[()'"\\\u0000-\u001f]/;
+// What PHP's trim() leaves empty, and what its is_numeric() accepts.
+const BLANK = /^[ \t\n\r\0\x0B]*$/;
+const NUMERIC = /^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i;
 const PLACEHOLDER = /^\{([A-Za-z_][A-Za-z0-9_]*)\}/;
 /**
- * The filter text for one placeholder value (shared rule with df-semantic's
- * DryRun). Numbers: finite, String(Number(v)). Booleans: true / false.
- * Dates: YYYY-MM-DD[ HH:MM[:SS]]. Strings (and untyped): no ( ) ' " \ or
- * control characters, and no comma inside an IN (...) list; quotes are never
- * doubled. Inside a quoted literal the value goes in raw; outside, strings
- * and dates are single-quoted.
+ * The filter text for one placeholder value. df-semantic's Placeholders is the
+ * reference for which values are accepted; keep the two in step. Missing, null
+ * and blank values are errors. Numbers: finite decimal numbers (no hex, no
+ * booleans), and whole ones for integer. Booleans: true / false, as a boolean
+ * or as that text. Dates: YYYY-MM-DD[ HH:MM[:SS]] text. Strings (and untyped):
+ * text or a number, with no ( ) ' " \ or control characters, and no comma
+ * inside an IN (...) list; quotes are never doubled. Inside a quoted literal
+ * the value goes in raw; outside, strings and dates are single-quoted.
  */
 function placeholderValue(name, value, type, inLiteral, inList) {
-    if (value === undefined || value === null || value === '') {
+    if (value === undefined || value === null || (typeof value === 'string' && BLANK.test(value))) {
         throw new Error(`missing value for parameter "${name}"`);
     }
     const reject = (why) => new Error(`parameter "${name}": ${why}`);
     if (type === 'integer' || type === 'number') {
-        const n = Number(value);
+        const n = typeof value === 'number' ? value : typeof value === 'string' && NUMERIC.test(value) ? Number(value) : NaN;
         if (!Number.isFinite(n))
             throw reject(`expected a finite number, got ${JSON.stringify(value)}`);
-        return String(n);
+        if (type === 'number')
+            return String(n);
+        if (!Number.isInteger(n))
+            throw reject(`expected an integer, got ${JSON.stringify(value)}`);
+        // Digits as given where possible: a long integer does not survive Number().
+        return typeof value === 'string' && /^\s*-?\d+\s*$/.test(value) ? BigInt(value).toString() : BigInt(n).toString();
     }
     if (type === 'boolean') {
         if (value === true || value === 'true')
@@ -173,6 +200,9 @@ function placeholderValue(name, value, type, inLiteral, inList) {
         if (value === false || value === 'false')
             return 'false';
         throw reject(`expected true or false, got ${JSON.stringify(value)}`);
+    }
+    if (typeof value !== 'string' && (type === 'date' || typeof value !== 'number')) {
+        throw reject(type === 'date' ? 'expected a date, YYYY-MM-DD (optionally with HH:MM[:SS])' : 'expected text');
     }
     const s = String(value);
     if (type === 'date' && !DATE_RE.test(s))
@@ -216,7 +246,7 @@ export function fillFilter(filter, values, types) {
             quote = ch;
         }
         else if (ch === '(') {
-            parens.push(/\bin\s*$/i.test(out));
+            parens.push(/\bin\s*$/i.test(filter.slice(0, i)));
         }
         else if (ch === ')') {
             parens.pop();
@@ -237,12 +267,11 @@ export function fillArguments(r, values) {
     if (typeof args.filter === 'string') {
         args.filter = fillFilter(args.filter, values, types);
     }
-    if (r.kind === 'query') {
-        if (values.limit !== undefined)
-            args.limit = values.limit;
-        if (values.offset !== undefined)
-            args.offset = values.offset;
-    }
+    // Only the arguments schemaFor() offers get here: both for queries, limit for grouped metrics.
+    if (values.limit !== undefined)
+        args.limit = values.limit;
+    if (r.kind === 'query' && values.offset !== undefined)
+        args.offset = values.offset;
     return args;
 }
 function describe(r, label) {
@@ -312,20 +341,18 @@ export function registerSemanticTools(server, sessionManager, apiConfigs, runnab
         return [];
     const registerTool = createToolRegistrar(server, disabledTools);
     const byName = new Map(apiConfigs.map(c => [c.name, c]));
-    const dbCount = apiConfigs.filter(c => c.category === 'database').length;
-    const withService = toolStyle !== 'merged' || dbCount > 1;
+    const toolNames = semanticToolNames(runnables, apiConfigs, toolStyle);
     // A metric's alias is part of its approved definition, so named tools always
     // apply aggregate aliases (semanticCatalog: true here touches only that; the
     // tools themselves exist only under the semantic_tools opt-in).
     const handlers = new Map(baseTools({ semanticCatalog: true, compactResults: features.compactResults })
         .filter(t => SEMANTIC_BASE_TOOLS.has(t.name))
         .map(t => [t.name, t]));
-    const used = new Set();
     const names = [];
     // ponytail: _registeredTools is SDK-private (same trick as installArgNormalizer); the lazy catalog is the fallback.
     const registered = server._registeredTools;
     const taken = (name) => (registered !== undefined && name in registered) || lazyStateFor(server)?.catalog.has(name) === true;
-    for (const r of runnables) {
+    for (const [i, r] of runnables.entries()) {
         const apiConfig = byName.get(r.service);
         const base = handlers.get(r.tool);
         if (!apiConfig || !base) {
@@ -337,10 +364,7 @@ export function registerSemanticTools(server, sessionManager, apiConfigs, runnab
         // (hr_aggregate_data) or by bare name (aggregate_data), as registerMergedTools does.
         if (disabledTools?.has(r.tool) || disabledTools?.has(`${sanitizeApiName(r.service)}_${r.tool}`))
             continue;
-        let name = toolNameFor(r, withService);
-        for (let i = 2; used.has(name); i++)
-            name = `${toolNameFor(r, withService).slice(0, MAX_NAME - 3)}_${i}`;
-        used.add(name);
+        const name = toolNames[i];
         // The SDK throws on a duplicate name, which would fail the whole request.
         // Anything registered before us (built-in, custom, function tool) wins.
         if (taken(name)) {
@@ -348,13 +372,13 @@ export function registerSemanticTools(server, sessionManager, apiConfigs, runnab
             continue;
         }
         names.push(name);
-        registerTool(name, r.question ?? r.name, describe(r, apiConfig.name), schemaFor(r), async (params, context) => {
+        registerTool(name, r.question ?? r.name, describe(r, apiConfig.name), schemaFor(r, features.compactResults), async (params, context) => {
             let args;
             try {
                 args = fillArguments(r, params ?? {});
             }
             catch (e) {
-                return respond({ error: `${name}: ${e instanceof Error ? e.message : e}` });
+                return respondError(`${name}: ${e instanceof Error ? e.message : e}`);
             }
             const auth = getAuth(sessionManager, context.sessionId);
             return base.handler(args, context, apiConfig, auth, {});

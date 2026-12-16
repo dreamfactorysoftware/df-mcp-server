@@ -123,6 +123,26 @@ export function indexDataModel(model: any): any {
   return out;
 }
 
+/** Requested table names as the model spells them: exact match first, then ignoring case, then by database name (`table`, on aliased tables). keep is null when none were requested. */
+function resolveTables(tables: Record<string, any>, requested?: string[]): { keep: Set<string> | null; notFound: string[] } {
+  if (!requested?.length) return { keep: null, notFound: [] };
+  const names = Object.keys(tables);
+  const keep = new Set<string>();
+  const notFound: string[] = [];
+  for (const want of requested) {
+    let found = names.includes(want) ? [want] : names.filter(n => n.toLowerCase() === want.toLowerCase());
+    if (found.length === 0) found = names.filter(n => String(tables[n]?.table ?? '').toLowerCase() === want.toLowerCase());
+    if (found.length === 0) notFound.push(want);
+    for (const n of found) keep.add(n);
+  }
+  return { keep, notFound };
+}
+
+/** The table a df-core query template is about; undefined when it names none. */
+function templateTable(key: string, template: any): string | undefined {
+  return template?.params?.table_name ?? /^traverse_hierarchy_(.+)$/.exec(key)?.[1];
+}
+
 /**
  * compact_results: trim the condensed data model to what a planning step
  * needs. df-core sends three sample rows per table and every enumeration in
@@ -132,7 +152,7 @@ export function indexDataModel(model: any): any {
  */
 export function slimDataModel(model: any, opts: { tables?: string[]; samples?: number; detail?: boolean } = {}): any {
   if (!model || typeof model !== 'object' || !model.tables || typeof model.tables !== 'object') return model;
-  const keep = opts.tables?.length ? new Set(opts.tables) : null;
+  const { keep, notFound } = resolveTables(model.tables, opts.tables);
   if (!keep && !opts.detail && Object.keys(model.tables).length > INDEX_TABLE_THRESHOLD) {
     return indexDataModel(model);
   }
@@ -164,6 +184,13 @@ export function slimDataModel(model: any, opts: { tables?: string[]; samples?: n
     } else if (out.relationships && typeof out.relationships === 'object') {
       out.relationships = Object.fromEntries(Object.entries(out.relationships).filter(([k]) => keep.has(k)));
     }
+    if (out.query_templates && typeof out.query_templates === 'object') {
+      out.query_templates = Object.fromEntries(Object.entries<any>(out.query_templates).filter(([k, t]) => {
+        const table = templateTable(k, t);
+        return table === undefined || keep.has(table);
+      }));
+    }
+    if (notFound.length) out.tables_not_found = notFound;
     out.tables_omitted = Object.keys(model.tables).filter(n => !keep.has(n)).length;
   }
   return out;
@@ -299,7 +326,7 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
     name: 'get_table_data',
     title: 'Get Table Data',
     description: f.compactResults
-      ? 'Read rows from one table with filter/order/limit/offset. Returns 50 rows unless limit is set (max 1000); meta.next tells you when there are more. count_only=true returns just the count. For SUM/COUNT/AVG/MIN/MAX/GROUP BY use aggregate_data — this tool cannot aggregate.'
+      ? 'Read rows from one table with filter/order/limit/offset. Returns 50 rows (with meta.next when there are more) unless limit is set (max 1000); with your own limit, set include_count=true to get meta.next. count_only=true returns just the count. For SUM/COUNT/AVG/MIN/MAX/GROUP BY use aggregate_data — this tool cannot aggregate.'
       : 'Read rows from one table with filter/order/limit/offset; returns a resource array (plus meta.count when include_count is set). Max 1000 rows per call; paginate with offset for more. count_only=true returns just the count. For SUM/COUNT/AVG/MIN/MAX/GROUP BY use aggregate_data — this tool cannot aggregate.',
     schema: z.object({
       table_name: z.string().describe('Exact table name from get_tables or get_data_model.'),

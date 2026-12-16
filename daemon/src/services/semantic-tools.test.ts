@@ -6,7 +6,7 @@ import { createServer, parseMcpConfig } from '../utils/utils.js';
 import { SessionService } from './session.service.js';
 import { DreamFactoryService } from './dreamfactory.service.js';
 import {
-  clearSemanticCache, fillArguments, loadSemanticRunnables, runnablesFrom, semanticCacheSize, toolNameFor, type SemanticRunnable
+  clearSemanticCache, fillArguments, loadSemanticRunnables, runnablesFrom, schemaFor, semanticCacheSize, semanticToolNames, toolNameFor, type SemanticRunnable
 } from './semantic-tools.service.js';
 import type { ApiConfig, CustomToolDefinition, ToolStyle } from '../types.js';
 import type { LazyMode } from './lazy.service.js';
@@ -125,7 +125,8 @@ test('params fill placeholders: strings quoted, numbers raw, limit override', as
 test('a value that could break out of the filter is an error result, never a query', async () => {
   const c = await connect([db('hr')], await loadSemanticRunnables([db('hr')], auth));
   const r = await c.callTool({ name: 'metric_payroll_by_dept', arguments: { dept: "d0'1" } });
-  assert.match(JSON.parse((r.content as any)[0].text).error, /parameter "dept"/);
+  assert.equal(r.isError, true);
+  assert.match((r.content as any)[0].text, /^metric_payroll_by_dept: parameter "dept"/);
   assert.equal(calls.length, 0);
 });
 
@@ -342,4 +343,60 @@ test('declared params the filter never uses are dropped; limit/offset params rej
   assert.ok(warnings.some(w => w.includes('unused')), 'the dropped param is named');
   assert.ok(warnings.some(w => w.includes('paged') && w.includes('limit')));
   assert.ok(warnings.some(w => w.includes('undeclared') && w.includes('{n}')));
+});
+
+test('accepted values follow df-semantic Placeholders', () => {
+  // Blank is missing; a number is a plain decimal number; integer means whole.
+  assert.throws(() => fill('(d = {d})', 'd', ' \t '), /missing value/);
+  for (const v of [true, '0x10', '1.5', 1.5, 'Infinity', [], 'abc']) assert.throws(() => fill('(n = {n})', 'n', v, 'integer'), /parameter "n"/, String(v));
+  for (const v of [true, '0x10', [], '1,5']) assert.throws(() => fill('(n = {n})', 'n', v, 'number'), /parameter "n"/, String(v));
+  assert.equal(fill('(n = {n})', 'n', ' 42 ', 'integer'), '(n = 42)');
+  assert.equal(fill('(n = {n})', 'n', '1e3', 'integer'), '(n = 1000)');
+  assert.equal(fill('(n = {n})', 'n', '9007199254740993', 'integer'), '(n = 9007199254740993)');
+  assert.equal(fill('(n = {n})', 'n', '-1.50', 'number'), '(n = -1.5)');
+  // Booleans: true / false only.
+  for (const v of [1, 0, '1', 'TRUE', 'yes']) assert.throws(() => fill('(f = {b})', 'b', v, 'boolean'), /parameter "b"/, String(v));
+  // Text and dates: no booleans or lists.
+  assert.throws(() => fill('(s = {s})', 's', true), /expected text/);
+  assert.throws(() => fill('(s = {s})', 's', ['a']), /expected text/);
+  assert.equal(fill('(s = {s})', 's', 5), "(s = '5')");
+  assert.throws(() => fill('(t = {t})', 't', 20260101, 'date'), /expected a date/);
+});
+
+test('every declared param is a required argument, whatever the entry says', async () => {
+  const r = metric({ params: [{ name: 'state', type: 'string', required: false }], arguments: { table_name: 't', aggregates: [], filter: 'state = {state}' } });
+  const tool = (await (await connect([db('hr')], [r])).listTools()).tools.find(t => t.name === 'metric_headcount')!;
+  assert.deepEqual(tool.inputSchema.required, ['state']);
+});
+
+test('names that do not identify their entry get a hash of it, so they never move to another entry', () => {
+  const dbs = [db('hr')];
+  const a = metric({ name: 'Claim count' }), b = metric({ name: 'Claim-count' });
+  const [na, nb] = semanticToolNames([a, b], dbs, 'merged');
+  assert.notEqual(na, nb);
+  for (const n of [na, nb]) assert.match(n, /^metric_claim_count_[0-9a-f]{8}$/);
+  assert.deepEqual(semanticToolNames([b, a], dbs, 'merged'), [nb, na], 'list position does not matter');
+  assert.ok(![na].includes(semanticToolNames([b], dbs, 'merged')[0]), 'the name of a removed entry is not reused');
+  assert.deepEqual(semanticToolNames([a], dbs, 'merged'), ['metric_claim_count'], 'a name of its own stays plain');
+
+  // No ASCII letters, or cut at 64 characters: hashed even when alone.
+  assert.match(toolNameFor(metric({ name: '\u652f\u6255\u7dcf\u984d' }), false), /^metric_entry_[0-9a-f]{8}$/);
+  const long = 'a'.repeat(80);
+  const [l1, l2] = [toolNameFor(metric({ name: long + '1' }), true), toolNameFor(metric({ name: long + '2' }), true)];
+  assert.notEqual(l1, l2);
+  assert.ok(l1.length <= 64 && l2.length <= 64);
+
+  // Two services whose names sanitise to the same prefix.
+  const svc = semanticToolNames([metric({ service: 'my-db' }), metric({ service: 'my_db' })], [db('my-db'), db('my_db')], 'prefixed');
+  assert.notEqual(svc[0], svc[1]);
+});
+
+test('grouped metrics take a limit when groups are capped (compact_results), others do not', async () => {
+  const grouped = metric({ arguments: { table_name: 't', group_by: ['g'], aggregates: [{ function: 'COUNT', field: '*' }] } });
+  assert.deepEqual(Object.keys(schemaFor(grouped, true).shape), ['limit']);
+  assert.deepEqual(Object.keys(schemaFor(grouped).shape), []);
+  assert.deepEqual(Object.keys(schemaFor(metric(), true).shape), []);
+  assert.equal(schemaFor(grouped, true).safeParse({ limit: 5001 }).success, false);
+  assert.equal(fillArguments(grouped, { limit: 600 }).limit, 600);
+  assert.equal(fillArguments(grouped, {}).limit, undefined);
 });

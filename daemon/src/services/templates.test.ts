@@ -185,3 +185,74 @@ test('client-side fallback under the group cap keeps the first groups by group_b
     (DreamFactoryService as any).getTableData = original;
   }
 });
+
+test('aggregate aliases apply to keys a database folds to lower or upper case', () => {
+  const aggs = [{ function: 'SUM', field: 'paid_cents', alias: 'total_paid' }, { function: 'COUNT', field: '*', alias: 'COUNT_ALL' }];
+  assert.deepEqual(applyAggregateAliases([{ sum_paid_cents: '5', count_all: 2 }], aggs), [{ total_paid: '5', COUNT_ALL: 2 }]);
+  assert.deepEqual(applyAggregateAliases([{ SUM_PAID_CENTS: '5', COUNT_ALL: 2 }], aggs), [{ total_paid: '5', COUNT_ALL: 2 }]);
+  // A group column that happens to have the folded name is never taken for the aggregate.
+  assert.deepEqual(applyAggregateAliases([{ count_all: 'x' }], [{ function: 'COUNT', field: '*', alias: 'n' }], ['count_all']), [{ count_all: 'x' }]);
+  assert.deepEqual(applyAggregateAliases([{ COUNT_ALL: 'x', count_all: 2 }], [{ function: 'COUNT', field: '*', alias: 'n' }], ['COUNT_ALL']), [{ COUNT_ALL: 'x', n: 2 }]);
+});
+
+test('data model: tables match ignoring case, unknown names are reported, templates follow the tables', () => {
+  const m: any = fullModel();
+  m.query_templates = {
+    count_employees: { tool: 'get_table_data', params: { table_name: 'employees' } },
+    count_departments: { tool: 'get_table_data', params: { table_name: 'departments' } },
+    traverse_hierarchy_departments: { steps: ['1'] }
+  };
+  const out = slimDataModel(m, { tables: ['EMPLOYEES', 'nosuch'] });
+  assert.deepEqual(Object.keys(out.tables), ['employees']);
+  assert.deepEqual(out.tables_not_found, ['nosuch']);
+  assert.deepEqual(Object.keys(out.query_templates), ['count_employees']);
+  assert.equal(Object.keys(m.query_templates).length, 3, 'the model passed in is not edited');
+  assert.equal(slimDataModel(m, { tables: ['employees'] }).tables_not_found, undefined);
+});
+
+async function withTableData<T>(fake: (args: any) => any, fn: () => Promise<T>): Promise<T> {
+  const original = DreamFactoryService.getTableData;
+  (DreamFactoryService as any).getTableData = async (_b: string, _a: unknown, args: any) => ({ resource: fake(args) });
+  try {
+    return await fn();
+  } finally {
+    (DreamFactoryService as any).getTableData = original;
+  }
+}
+const isAggregate = (args: any) => args.fields?.some((f: string) => f.includes('('));
+
+test('client-side fallback: MIN/MAX of dates and text return the value, numbers stay numeric', async () => {
+  const rows = [{ d: '2026-02-11', n: '9.5' }, { d: null, n: '10.25' }, { d: '2025-12-31', n: null }];
+  const r: any = await withTableData(
+    args => { if (isAggregate(args)) throw new Error('aggregate fields unsupported'); return rows; },
+    () => DreamFactoryService.aggregateData('http://df/api/v2/hr', { apiKey: 'k' }, {
+      table_name: 't',
+      aggregates: [{ function: 'MIN', field: 'd' }, { function: 'MAX', field: 'd' }, { function: 'MIN', field: 'n' }, { function: 'MAX', field: 'n' }]
+    }));
+  assert.equal(r.mode, 'client-side-fallback');
+  assert.deepEqual(r.results, [{ MIN_d: '2025-12-31', MAX_d: '2026-02-11', MIN_n: 9.5, MAX_n: 10.25 }]);
+});
+
+test('grouping by a column with a space sends no order and still runs on the server', async () => {
+  const seen: any[] = [];
+  const run = (group_by: string[], pages: any[][]) => withTableData(
+    args => { seen.push(args); return isAggregate(args) ? pages[args.offset / 1000] ?? [] : []; },
+    () => DreamFactoryService.aggregateData('http://df/api/v2/hr', { apiKey: 'k' }, { table_name: 't', group_by, aggregates: [{ function: 'COUNT', field: '*' }] }));
+  const one: any = await run(['Unit Price'], [[{ 'Unit Price': 1, COUNT_ALL: 2 }]]);
+  assert.equal(one.mode, 'server-side');
+  assert.equal(seen[0].order, undefined);
+  assert.equal(seen[0].group, 'Unit Price');
+  await run(['price'], [[]]);
+  assert.equal(seen[1].order, 'price');
+
+  // Pages that repeat a group are not trusted.
+  const page = (from: number) => Array.from({ length: 1000 }, (_, i) => ({ 'Unit Price': from + i, COUNT_ALL: 1 }));
+  assert.equal((await run(['Unit Price'], [page(0), page(1000).slice(0, 5)]) as any).mode, 'server-side');
+  assert.equal((await run(['Unit Price'], [page(0), page(999).slice(0, 5)]) as any).mode, 'client-side-fallback');
+});
+
+test('a requested table is found by its database name when the model lists it by alias', () => {
+  const m = slimDataModel({ tables: { payments: { table: 'tbl_pay', columns: [] }, other: { columns: [] } } }, { tables: ['tbl_pay'] });
+  assert.deepEqual(Object.keys(m.tables), ['payments']);
+  assert.equal(m.tables_not_found, undefined);
+});

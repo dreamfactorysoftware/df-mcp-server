@@ -379,6 +379,7 @@ class McpDaemonClient
      *
      * @param array<string, mixed> $config
      * @param array<int, array<string, mixed>> $availableServices
+     * @param array<string, mixed> $semantics approved catalog per database service, as the role sees it (semantic_tools)
      * @return array<string, mixed> the daemon's preview, or ['error' => string, 'status' => int]
      */
     public function catalogPreview(
@@ -386,7 +387,8 @@ class McpDaemonClient
         array $config,
         array $availableServices,
         string $clientName,
-        ?string $lazyMode = null
+        ?string $lazyMode = null,
+        array $semantics = []
     ): array {
         $body = [
             'serviceName'           => $mcpService,
@@ -396,6 +398,9 @@ class McpDaemonClient
         ];
         if ($lazyMode !== null) {
             $body['lazyMode'] = $lazyMode;
+        }
+        if ($semantics !== []) {
+            $body['_mcpSemantics'] = $semantics;
         }
 
         try {

@@ -132,3 +132,23 @@ test('empty exposure: globals only, and a missing catalog is an empty catalog (n
     assert.equal(r.lazy, 'direct');
   }
 });
+
+test('named semantic tools are previewed from the semantics PHP sends, only with semantic_tools on', async () => {
+  const semantics = {
+    metrics: [{ name: 'Headcount', run_with: { tool: 'aggregate_data', arguments: { table_name: 'emp', aggregates: [{ function: 'COUNT', field: '*' }] } } }],
+    verified_queries: [{ name: 'Managers', question: 'Who manages?', run_with: { tool: 'get_table_data', arguments: { table_name: 'mgr' } } }]
+  };
+  const preview = (config: object) => previewCatalog({
+    serviceName: 'preview-semantic', _mcpConfig: { lazy_mode: 'off', ...config },
+    _mcpAvailableServices: [db('hrdb')], _mcpSemantics: { hrdb: semantics, elsewhere: semantics }
+  });
+  for (const [style, prefix] of [['prefixed', 'hrdb_'], ['merged', '']]) {
+    const tools = byName((await preview({ tool_style: style, semantic_tools: true })).tools);
+    for (const n of ['metric_headcount', 'query_managers']) {
+      const t = tools.get(prefix + n)!;
+      assert.deepEqual([t.category, t.write, t.service], ['database', false, 'hrdb'], `${style} ${n}`);
+    }
+    assert.ok(![...tools.keys()].some(n => n.includes('elsewhere')));
+  }
+  assert.ok(!(await preview({ tool_style: 'merged' })).tools.some(t => /metric_|query_/.test(t.name)));
+});

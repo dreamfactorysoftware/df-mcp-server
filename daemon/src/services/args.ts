@@ -1,7 +1,7 @@
 import type * as z from 'zod/v4';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CallToolRequestSchema, type ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
-import { ledgerBump } from './ledger.js';
+import { ledgerBump, ledgerSet } from './ledger.js';
 
 /**
  * Argument normalisation (issue #66). Canonical argument names are snake_case;
@@ -160,14 +160,21 @@ export function installArgNormalizer(server: McpServer): void {
   server.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const name = request.params.name;
     const spec = specs.get(server)?.get(name);
-    if (!spec) return sdk(request, extra);
+    // A failed tool call is still HTTP 200; tell the request log about it.
+    const run = async (req: typeof request) => {
+      const result = await sdk(req, extra);
+      if (result?.isError) ledgerSet({ tool_errors: 1 });
+      return result;
+    };
+    if (!spec) return run(request);
     const { args, aliases, errors } = normalizeArgs(spec, request.params.arguments);
     ledgerBump({ arg_aliases: aliases.length, arg_errors: errors.length });
     if (errors.length) {
+      ledgerSet({ tool_errors: 1 });
       console.log(`[args] ${name} rejected: ${errors.join('; ')}`);
       return argError(name, errors);
     }
     if (aliases.length) console.log(`[args] ${name} aliases: ${aliases.join(', ')}`);
-    return sdk({ ...request, params: { ...request.params, arguments: args } }, extra);
+    return run({ ...request, params: { ...request.params, arguments: args as Record<string, unknown> } });
   });
 }

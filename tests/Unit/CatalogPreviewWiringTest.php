@@ -49,6 +49,9 @@ class CatalogPreviewWiringTest extends TestCase
         $this->assertNotFalse($run);
         $this->assertGreaterThan($run, strpos($s, 'AvailableServices::resolve('), 'resolve() runs inside the role session');
         $this->assertGreaterThan($run, strpos($s, 'RoleSession::backendAccess('), 'verbs are read as the role');
+        // Named semantic tools: read as the role, and only where it may GET _spec (how the daemon loads them).
+        $this->assertGreaterThan($run, strpos($s, '$this->semantics($available)'));
+        $this->assertStringContainsString("checkServicePermission(Verbs::GET, \$name, '_spec', ServiceRequestorTypes::API, false)", $s);
         $this->assertStringContainsString('Role::getCachedInfo($roleId)', $s);
         $this->assertStringContainsString("App::getCachedInfo(\$appId, 'role_id')", $s);
         $this->assertStringNotContainsString('getServiceListByGroup', $s);

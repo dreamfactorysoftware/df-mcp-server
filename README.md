@@ -154,7 +154,7 @@ In merged tool style the `service` argument also accepts a service's admin label
 
 Every tool carries [MCP tool annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-annotations), derived from the verb: `get_*`, `list_*`, `search*`, `describe_*`, `aggregate_*`, `find_*` and `discover_*` are `readOnlyHint: true`; `delete_*` and `update_*` are `destructiveHint: true`; `create_*` is non-destructive and non-idempotent; stored procedure/function calls, `request_access` and the lazy facade's `call_tool` leave the effect unknown. Generated tools are `openWorldHint: false`; custom tools are open-world and take `readOnlyHint` from their HTTP method. Clients such as VS Code use these to auto-approve reads.
 
-Each `tools/call` row in `mcp_request_log` also records `arg_aliases` (keys accepted through an alias) and `arg_errors` (unknown keys rejected), in every lazy mode, so argument problems can be tracked per tool.
+Each `tools/call` row in `mcp_request_log` also records `arg_aliases` (keys accepted through an alias) and `arg_errors` (unknown keys rejected), in every lazy mode, so argument problems can be tracked per tool. A call whose result has `isError: true` is recorded with status `error`, although the HTTP status is 200.
 
 ### Configuration
 
@@ -215,7 +215,7 @@ GET /_internal/ai/mcp-catalog?service=<name|id>&app_id=<id>         # preview as
     [&client=<initialize.clientInfo.name>] [&lazy_mode=auto|on|off]  # optional what-if overrides
 ```
 
-It requires an admin session token (`X-DreamFactory-Session-Token`) and works only for data-plane `mcp` services. No MCP session is opened, no tool runs, and no `mcp_request_log` row is written. The daemon computes the list through its real registration path (`POST /mcp/catalog/preview`, internal-key gated) from the same service config and role-scoped Exposed Services catalog the proxy would send for that role.
+It requires an admin session token (`X-DreamFactory-Session-Token`) and works only for data-plane `mcp` services. No MCP session is opened, no tool runs, and no `mcp_request_log` row is written. The daemon computes the list through its real registration path (`POST /mcp/catalog/preview`, internal-key gated) from the same service config and role-scoped Exposed Services catalog the proxy would send for that role. With `semantic_tools` on, the list includes the named metric and query tools for the approved definitions that role can see (category `database`, with their `service`).
 
 The response carries the catalog and the role's per-backend verbs, so the UI can flag tools that are advertised but denied at call time:
 
@@ -316,9 +316,9 @@ host; it can also run as a separate container. Custom tools are not supported on
 | `MCP_INTERNAL_KEY_FILE` | `storage/framework/mcp_internal_key` | Where the generated key lives. Set it on both sides if you move it. Never under `storage/app`: that is the stock `files` service root and is downloadable over the REST API. |
 | `MCP_ALLOW_FUNCTION_TOOLS` | `false` | **Data daemon environment.** Function custom tools run admin-authored JavaScript inside the daemon (`new Function`). They are registered and run only when this is `true`; otherwise they are left out and the server instructions tell the client why. |
 | `DF_APP_ROOT` | *(auto)* | Data daemon: DreamFactory's root, used to find `storage/framework/mcp_internal_key`. `start-daemon.sh` and the daemon walk up to the directory holding `artisan`; set this when that fails. |
-| `MCP_INTERNAL_BASE_URL` | *(unset)* | Already used by the data daemon; also used here as the URL the system daemon calls back into DreamFactory with (e.g. `http://web`). |
+| `MCP_INTERNAL_BASE_URL` | *(unset)* | URL DreamFactory tells both daemons to call it back at (e.g. `http://web`). `MCP_SYSTEM_DAEMON_BASE_URL` overrides it for the system daemon. When unset, the incoming request's origin is used. |
 
-Run `php artisan config:clear` after changing any of these.
+Set the variables DreamFactory itself reads (all except `MCP_ALLOW_FUNCTION_TOOLS` and `DF_APP_ROOT`, which belong in the data daemon's environment) in its `.env` file. PHP-FPM clears the process environment by default, so a value passed only to the container, for example in `docker-compose.yml`, does not reach it. Run `php artisan config:clear` after changing any of these.
 
 ### Running `df-system-mcp-server`
 

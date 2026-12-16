@@ -409,7 +409,17 @@ export class DreamFactoryService {
         // (commonly 1000), so page through the groups. Ordering by the group
         // columns makes offset paging deterministic (no missing or duplicate groups).
         params.group = groupBy.join(',');
-        params.order = groupBy.join(',');
+        // DreamFactory splits the order clause on spaces, so a group column whose
+        // name contains one cannot be ordered by: leave the order out and check
+        // for repeated groups instead (a repeat means the pages shifted).
+        const ordered = !groupBy.some(g => /\s/.test(g));
+        if (ordered) params.order = groupBy.join(',');
+        const checkPages = (rows: Record<string, unknown>[]) => {
+          if (ordered || rows.length <= PAGE) return;
+          if (new Set(rows.map(r => JSON.stringify(groupBy.map(g => r[g])))).size !== rows.length) {
+            throw new Error('groups repeated across unordered pages');
+          }
+        };
         const PAGE = 1000;
         if (groupLimit === undefined) {
           const MAX_GROUPS = 50000;
@@ -422,6 +432,7 @@ export class DreamFactoryService {
             if (page.length < PAGE) break;
             if (rows.length >= MAX_GROUPS) { truncated = true; break; }
           }
+          checkPages(rows);
           const results = alias(rows);
           return truncated
             ? { results, mode: 'server-side', groups: results.length, truncated: true, note: `Stopped at ${MAX_GROUPS} groups; add a filter to narrow the grouping.` }
@@ -436,6 +447,7 @@ export class DreamFactoryService {
           rows.push(...page);
           if (page.length < want) break;
         }
+        checkPages(rows);
         const truncated = rows.length > groupLimit;
         const results = alias(rows.slice(0, groupLimit));
         return truncated
@@ -489,6 +501,10 @@ export class DreamFactoryService {
         if (behaviour.aliases && agg.alias && (groupBy?.includes(alias) || alias in result)) alias = serverAggregateKey(agg);
         if (fn === 'COUNT') {
           result[alias] = field === '*' ? rows.length : rows.filter(r => r[field] != null).length;
+        } else if ((fn === 'MIN' || fn === 'MAX') && rows.some(r => r[field] != null && !isNumeric(r[field]))) {
+          // Dates and text: parseFloat would reduce 2026-02-11 to 2026. ISO dates sort as text.
+          const texts = rows.filter(r => r[field] != null).map(r => String(r[field]));
+          result[alias] = texts.reduce((a, b) => ((fn === 'MIN' ? b < a : b > a) ? b : a));
         } else {
           const values = rows.map(r => parseFloat(String(r[field]))).filter(v => !isNaN(v));
           if (values.length === 0) { result[alias] = null; continue; }
@@ -696,6 +712,11 @@ export class DreamFactoryService {
   }
 }
 
+/** A number, or text that is a number from end to end (databases return decimals as text). */
+function isNumeric(v: unknown): boolean {
+  return typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)));
+}
+
 /** DreamFactory's key for a server-side aggregate column: FN_column, COUNT(*) is COUNT_ALL. */
 function serverAggregateKey(agg: { function: string; field: string }): string {
   const fn = (agg.function || '').toUpperCase();
@@ -709,7 +730,9 @@ function serverAggregateKey(agg: { function: string; field: string }): string {
  * as SUM_total_amount. Apply the caller's aliases to the rows here (only under
  * semantic_catalog or a named semantic tool). An alias never overwrites a
  * group_by column or a key already in the row (another column or an earlier
- * alias): that aggregate keeps DreamFactory's key instead.
+ * alias): that aggregate keeps DreamFactory's key instead. The key is matched
+ * case-insensitively, because some databases (PostgreSQL) return it folded to
+ * lower case.
  */
 export function applyAggregateAliases(
   rows: Record<string, unknown>[],
@@ -719,16 +742,17 @@ export function applyAggregateAliases(
   const renames: Array<[string, string]> = [];
   for (const agg of aggregates ?? []) {
     if (!agg?.alias) continue;
-    const serverKey = serverAggregateKey(agg);
-    if (serverKey !== agg.alias) renames.push([serverKey, agg.alias]);
+    renames.push([serverAggregateKey(agg), agg.alias]);
   }
   if (renames.length === 0) return rows;
   return rows.map(row => {
     const out: Record<string, unknown> = { ...row };
     for (const [from, to] of renames) {
-      if (!(from in out) || groupBy.includes(to) || to in out) continue;
-      out[to] = out[from];
-      delete out[from];
+      const keys = Object.keys(out).filter(k => !groupBy.includes(k));
+      const key = keys.includes(from) ? from : keys.find(k => k.toLowerCase() === from.toLowerCase());
+      if (key === undefined || groupBy.includes(to) || to in out) continue;
+      out[to] = out[key];
+      delete out[key];
     }
     return out;
   });
