@@ -10,6 +10,8 @@ use DreamFactory\Core\McpServer\Enums\McpServiceTypes;
 use DreamFactory\Core\McpServer\Support\DaemonTarget;
 use DreamFactory\Core\McpServer\Support\RoleSession;
 use DreamFactory\Core\McpServer\Utility\AvailableServices;
+use DreamFactory\Core\Enums\ServiceRequestorTypes;
+use DreamFactory\Core\Enums\Verbs;
 use DreamFactory\Core\Models\App;
 use DreamFactory\Core\Models\Role;
 use DreamFactory\Core\Utility\Session;
@@ -90,7 +92,7 @@ class InternalMcpCatalogController extends Controller
         // Resolve the catalog and the verb masks AS the previewed role, then
         // hand the admin their own session back.
         $roleActive = (bool) ($roleInfo['is_active'] ?? true);
-        [$availableServices, $backends] = RoleSession::run($roleInfo, $appId, function () use ($service, $config, $roleActive): array {
+        [$availableServices, $backends, $semantics] = RoleSession::run($roleInfo, $appId, function () use ($service, $config, $roleActive): array {
             $available = AvailableServices::resolve($service->getName(), $config);
             $backends = array_map(static fn (array $s): array => [
                 'name'     => $s['name'],
@@ -98,11 +100,14 @@ class InternalMcpCatalogController extends Controller
                 'category' => $s['category'] ?? 'database',
             ] + RoleSession::backendAccess($s['name'], $roleActive), $available);
 
-            return [$available, $backends];
+            // Named tools need both switches, as in the daemon (parseMcpConfig).
+            $named = !empty($config['semantic_tools']) && !empty($config['semantic_catalog']);
+
+            return [$available, $backends, $named ? $this->semantics($available) : []];
         });
 
         $preview = (new McpDaemonClient($target['url']))->catalogPreview(
-            $service->getName(), $config, $availableServices, $clientName, $lazyMode
+            $service->getName(), $config, $availableServices, $clientName, $lazyMode, $semantics
         );
         if (isset($preview['error'])) {
             return $this->fail((int) ($preview['status'] ?? 502), (string) $preview['error']);
@@ -117,6 +122,37 @@ class InternalMcpCatalogController extends Controller
             'tool_style' => $config['tool_style'] ?? 'prefixed',
             'backends'   => $backends,
         ] + $preview);
+    }
+
+    /**
+     * Approved semantic catalog of each database, as the current (previewed)
+     * session sees it. The daemon reads it with GET _spec, so a role without
+     * that gets no named tools for the service; nor does a service that fails.
+     *
+     * @param array<int, array<string, mixed>> $available
+     * @return array<string, mixed> service name => semantics block
+     */
+    private function semantics(array $available): array
+    {
+        $out = [];
+        foreach ($available as $s) {
+            $name = (string) ($s['name'] ?? '');
+            if (($s['category'] ?? 'database') !== 'database'
+                || !Session::checkServicePermission(Verbs::GET, $name, '_spec', ServiceRequestorTypes::API, false)) {
+                continue;
+            }
+            try {
+                $service = app('df.service')->getService($name);
+                $block = method_exists($service, 'getDataModelSemantics') ? ($service->getDataModelSemantics()['semantics'] ?? null) : null;
+            } catch (\Throwable $e) {
+                continue;
+            }
+            if ($block) {
+                $out[$name] = $block;
+            }
+        }
+
+        return $out;
     }
 
     /** Look an MCP service up by name or numeric id; null when it does not exist. */

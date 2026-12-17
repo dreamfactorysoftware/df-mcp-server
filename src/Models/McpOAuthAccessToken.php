@@ -98,6 +98,10 @@ class McpOAuthAccessToken extends Model
         }
         $this->access_token = bin2hex(random_bytes(32));
         $this->expires_at = Carbon::now()->addHours(self::ACCESS_TOKEN_LIFETIME_HOURS);
+        // Always write expires_at, even when a refresh within the same second
+        // leaves it unchanged: MySQL servers without explicit_defaults_for_timestamp
+        // set this column to the current time in an UPDATE that omits it.
+        unset($this->original['expires_at']);
         $this->save();
 
         return $this;

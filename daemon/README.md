@@ -107,7 +107,7 @@ The daemon accepts two credential kinds. **At least one is required**; the PHP p
 | `GET` | `/health` | Health check: version, mode, active session count, `function_tools` (whether `MCP_ALLOW_FUNCTION_TOOLS` is on) |
 | `GET` | `/ping` | Alias for `/health` |
 | `POST` | `/mcp/cache/clear` | Clear session cache (body: `{"service": "serviceName"}` or `{}` for all) |
-| `POST` | `/mcp/catalog/preview` | What `tools/list` would advertise for a service config, without a session. Body: `{serviceName, _mcpConfig, _mcpAvailableServices, clientName?, lazyMode?}`; returns `{tools, count, bytes, lazy, facade}`. Requires `X-Mcp-Internal-Key`, like every `/mcp` route. |
+| `POST` | `/mcp/catalog/preview` | What `tools/list` would advertise for a service config, without a session. Body: `{serviceName, _mcpConfig, _mcpAvailableServices, _mcpSemantics?, clientName?, lazyMode?}`; returns `{tools, count, bytes, lazy, facade}`. Requires `X-Mcp-Internal-Key`, like every `/mcp` route. |
 | `ALL` | `/mcp/{serviceName}` | MCP protocol endpoint (JSON-RPC) |
 
 ### Required Headers
