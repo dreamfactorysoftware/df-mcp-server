@@ -51,6 +51,8 @@ class CatalogPreviewWiringTest extends TestCase
         $this->assertGreaterThan($run, strpos($s, 'RoleSession::backendAccess('), 'verbs are read as the role');
         // Named semantic tools: read as the role, and only where it may GET _spec (how the daemon loads them).
         $this->assertGreaterThan($run, strpos($s, '$this->semantics($available)'));
+        // Both switches, as the daemon decides it.
+        $this->assertStringContainsString("\$named = !empty(\$config['semantic_tools']) && !empty(\$config['semantic_catalog']);", $s);
         $this->assertStringContainsString("checkServicePermission(Verbs::GET, \$name, '_spec', ServiceRequestorTypes::API, false)", $s);
         $this->assertStringContainsString('Role::getCachedInfo($roleId)', $s);
         $this->assertStringContainsString("App::getCachedInfo(\$appId, 'role_id')", $s);

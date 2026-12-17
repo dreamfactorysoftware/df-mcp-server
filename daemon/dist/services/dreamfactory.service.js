@@ -1,4 +1,5 @@
 import { currentTraceId } from './trace.service.js';
+import { collectRewrites, MASKING_REWRITES_HEADER, rewrittenColumns } from './masking-note.js';
 /**
  * Default timeout (in ms) for all HTTP requests to the DreamFactory API.
  *
@@ -40,6 +41,9 @@ const FILE_SERVICE_TYPES = new Set([
     'sftp_file',
     'webdav_file',
 ]);
+/** A server-side aggregate came back without its value. Never retried client-side: the rows read there are masked too. */
+class AggregateNotCalculated extends Error {
+}
 export class DreamFactoryService {
     /**
      * Get all available services from DreamFactory.
@@ -155,7 +159,8 @@ export class DreamFactoryService {
     static async getTableSchema(tableName, baseUrl, auth) {
         return this.request('GET', `${baseUrl}/_schema/${encodeURIComponent(tableName)}`, auth);
     }
-    static async getTableData(baseUrl, auth, options = {}) {
+    /** `rewrites` collects what Data Masking changed in the request (see masking-note.ts). */
+    static async getTableData(baseUrl, auth, options = {}, rewrites) {
         const params = new URLSearchParams();
         const append = (key, value) => {
             if (value === undefined || value === null || value === '') {
@@ -181,7 +186,7 @@ export class DreamFactoryService {
         append('include_schema', options.include_schema);
         append('ids', options.ids);
         const url = `${baseUrl}/_table/${encodeURIComponent(String(options.table_name ?? ''))}`;
-        return this.request('GET', url, auth, params);
+        return this.request('GET', url, auth, params, undefined, rewrites);
     }
     static async createRecords(tableName, baseUrl, auth, records, options = {}) {
         return this.request('POST', `${baseUrl}/_table/${encodeURIComponent(tableName)}`, auth, this.buildParams(options), {
@@ -238,7 +243,7 @@ export class DreamFactoryService {
      * Pushes SUM/COUNT/AVG/MIN/MAX down to the database in a single API call.
      * Falls back to client-side pagination if the server doesn't support aggregate fields.
      */
-    static async aggregateData(baseUrl, auth, options, behaviour = {}) {
+    static async aggregateData(baseUrl, auth, options, behaviour = {}, rewrites = new Set()) {
         const { table_name: tableName, aggregates, filter, group_by: groupBy } = options;
         // compact_results: a grouping on a high-cardinality column used to page
         // through 50,000 groups (3.6 MB seen in production logs). Cap it; the
@@ -261,6 +266,12 @@ export class DreamFactoryService {
         // aggregate fields with or without GROUP BY, so whole-table MIN/MAX/COUNT
         // also push down instead of paging the table through the 100k-row fallback.
         {
+            const read = async (params) => {
+                const data = await this.getTableData(baseUrl, auth, params, rewrites);
+                const rows = (data?.resource ?? []);
+                assertCalculated(rows[0], aggregates, rewrites);
+                return rows;
+            };
             try {
                 const params = { table_name: tableName, fields };
                 if (filter) {
@@ -268,8 +279,7 @@ export class DreamFactoryService {
                 }
                 if (!groupBy || groupBy.length === 0) {
                     // Whole-table aggregate: exactly one row.
-                    const data = await this.getTableData(baseUrl, auth, { ...params, limit: 1 });
-                    return { results: alias((data?.resource ?? [])), mode: 'server-side' };
+                    return { results: alias(await read({ ...params, limit: 1 })), mode: 'server-side' };
                 }
                 // Grouped: DreamFactory caps every response at the service's max_records
                 // (commonly 1000), so page through the groups. Ordering by the group
@@ -294,8 +304,7 @@ export class DreamFactoryService {
                     const rows = [];
                     let truncated = false;
                     for (let offset = 0;; offset += PAGE) {
-                        const data = await this.getTableData(baseUrl, auth, { ...params, limit: PAGE, offset });
-                        const page = (data?.resource ?? []);
+                        const page = await read({ ...params, limit: PAGE, offset });
                         rows.push(...page);
                         if (page.length < PAGE)
                             break;
@@ -314,8 +323,7 @@ export class DreamFactoryService {
                 const rows = [];
                 for (let offset = 0; rows.length <= groupLimit; offset += PAGE) {
                     const want = Math.min(PAGE, groupLimit + 1 - rows.length);
-                    const data = await this.getTableData(baseUrl, auth, { ...params, limit: want, offset });
-                    const page = (data?.resource ?? []);
+                    const page = await read({ ...params, limit: want, offset });
                     rows.push(...page);
                     if (page.length < want)
                         break;
@@ -328,6 +336,8 @@ export class DreamFactoryService {
                     : { results, mode: 'server-side', groups: results.length };
             }
             catch (serverErr) {
+                if (serverErr instanceof AggregateNotCalculated)
+                    throw serverErr;
                 console.warn('[aggregateData] Server-side aggregation failed, falling back to client-side:', serverErr instanceof Error ? serverErr.message : serverErr);
             }
         }
@@ -354,7 +364,7 @@ export class DreamFactoryService {
                 params.filter = filter;
             if (offset === 0)
                 params.include_count = true;
-            const data = await this.getTableData(baseUrl, auth, params);
+            const data = await this.getTableData(baseUrl, auth, params, rewrites);
             const rows = (data?.resource ?? []);
             if (totalCount === null && data?.meta?.count !== undefined) {
                 totalCount = data.meta.count;
@@ -521,7 +531,7 @@ export class DreamFactoryService {
         }
         return response;
     }
-    static async request(method, url, auth, params, body) {
+    static async request(method, url, auth, params, body, rewrites) {
         // Require at least one auth method (API-key-only works when the app has a role)
         if (!auth.sessionToken && !auth.apiKey) {
             throw new Error('Either session token or API key is required');
@@ -559,6 +569,8 @@ export class DreamFactoryService {
             console.error(`[DreamFactoryService.request] Error response:`, text);
             throw new Error(text || response.statusText);
         }
+        if (rewrites)
+            collectRewrites(response.headers.get(MASKING_REWRITES_HEADER), rewrites);
         return response.json();
     }
 }
@@ -571,6 +583,35 @@ function serverAggregateKey(agg) {
     const fn = (agg.function || '').toUpperCase();
     const field = agg.field || '*';
     return field === '*' ? `${fn}_ALL` : `${fn}_${field.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+}
+/**
+ * Throws when a server-side aggregate is missing from the rows. Data Masking
+ * drops SUM/AVG/MIN/MAX of a masked column from the request; with nothing else
+ * asked for, DreamFactory then returns plain key columns, which would read as
+ * the value. Databases may fold a key's case or cut it at their identifier
+ * limit (30 at the least), so both still count as present.
+ */
+function assertCalculated(row, aggregates, rewrites) {
+    // Repeated underscores: DreamFactory writes one per byte of a non-ASCII character, serverAggregateKey one per character.
+    const plain = (key) => key.toLowerCase().replace(/_+/g, '_');
+    const keys = row && Object.keys(row).map(k => ({ key: plain(k), cut: k.length >= 30 }));
+    const dropped = rewrittenColumns(rewrites, 'fields').map(c => c.toLowerCase());
+    const missing = (aggregates ?? []).filter(agg => {
+        // COUNT of a masked column is allowed, so it is never the dropped one.
+        if (agg.function?.toUpperCase() !== 'COUNT' && dropped.includes((agg.field || '*').toLowerCase()))
+            return true;
+        const want = plain(serverAggregateKey(agg));
+        return keys !== undefined && !keys.some(({ key, cut }) => key === want || (cut && want.startsWith(key)));
+    });
+    if (missing.length === 0)
+        return;
+    // Masking touched nothing: this service just does not calculate. The caller works it out from the rows instead.
+    if (rewrites.size === 0)
+        throw new Error('the service returned rows without the aggregate');
+    const what = missing.map(agg => `${agg.function.toUpperCase()}(${agg.field || '*'})`).join(', ');
+    throw new AggregateNotCalculated(`${what} was not calculated. ` + (missing.some(agg => agg.field && agg.field !== '*')
+        ? 'The column is probably masked for this role. There is no value to report.'
+        : 'The service returned rows without it. There is no value to report.'));
 }
 /**
  * DreamFactory names a server-side aggregate column FN_column (COUNT(*) is

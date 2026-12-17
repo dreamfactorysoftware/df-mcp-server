@@ -215,7 +215,7 @@ GET /_internal/ai/mcp-catalog?service=<name|id>&app_id=<id>         # preview as
     [&client=<initialize.clientInfo.name>] [&lazy_mode=auto|on|off]  # optional what-if overrides
 ```
 
-It requires an admin session token (`X-DreamFactory-Session-Token`) and works only for data-plane `mcp` services. No MCP session is opened, no tool runs, and no `mcp_request_log` row is written. The daemon computes the list through its real registration path (`POST /mcp/catalog/preview`, internal-key gated) from the same service config and role-scoped Exposed Services catalog the proxy would send for that role. With `semantic_tools` on, the list includes the named metric and query tools for the approved definitions that role can see (category `database`, with their `service`).
+It requires an admin session token (`X-DreamFactory-Session-Token`) and works only for data-plane `mcp` services. No MCP session is opened, no tool runs, and no `mcp_request_log` row is written. The daemon computes the list through its real registration path (`POST /mcp/catalog/preview`, internal-key gated) from the same service config and role-scoped Exposed Services catalog the proxy would send for that role. With `semantic_catalog` and `semantic_tools` both on, the list includes the named metric and query tools for the approved definitions that role can see (category `database`, with their `service`).
 
 The response carries the catalog and the role's per-backend verbs, so the UI can flag tools that are advertised but denied at call time:
 

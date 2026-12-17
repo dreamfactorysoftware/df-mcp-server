@@ -100,7 +100,10 @@ class InternalMcpCatalogController extends Controller
                 'category' => $s['category'] ?? 'database',
             ] + RoleSession::backendAccess($s['name'], $roleActive), $available);
 
-            return [$available, $backends, empty($config['semantic_tools']) ? [] : $this->semantics($available)];
+            // Named tools need both switches, as in the daemon (parseMcpConfig).
+            $named = !empty($config['semantic_tools']) && !empty($config['semantic_catalog']);
+
+            return [$available, $backends, $named ? $this->semantics($available) : []];
         });
 
         $preview = (new McpDaemonClient($target['url']))->catalogPreview(

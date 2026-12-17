@@ -8,6 +8,9 @@ const CACHE_TTL_MS = 30_000;
 /** A failed or timed-out load is remembered this long, so a slow DreamFactory does not add the fetch timeout to every request. */
 const NEGATIVE_TTL_MS = 10_000;
 const FETCH_TIMEOUT_MS = 10_000;
+/** A tool call trusts a cached definition this long, and waits this long for a fresh one. */
+const RECHECK_AFTER_MS = 2_000;
+const RECHECK_TIMEOUT_MS = 3_000;
 /** One entry per credential and database; bounded so a stream of one-off keys cannot grow it without limit. */
 const CACHE_MAX = 500;
 const MAX_NAME = 64;
@@ -160,7 +163,15 @@ export function schemaFor(r, compactResults = false) {
     }
     return z.object(shape);
 }
-const DATE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}([ T]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?)?$/;
+/** The shape above, and a day that exists (2025-02-30 does not; as PHP's checkdate, nor does year 0000). */
+function isDate(s) {
+    if (!DATE_RE.test(s) || s.startsWith('0000'))
+        return false;
+    const day = s.slice(0, 10);
+    const at = new Date(`${day}T00:00:00Z`);
+    return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === day;
+}
 // DreamFactory's filter parser splits on ") OR (" / ") AND (" even inside
 // quotes and has no escape for a quote, so these can never ride in a value.
 const UNSAFE_CHARS = /[()'"\\\u0000-\u001f]/;
@@ -173,7 +184,8 @@ const PLACEHOLDER = /^\{([A-Za-z_][A-Za-z0-9_]*)\}/;
  * reference for which values are accepted; keep the two in step. Missing, null
  * and blank values are errors. Numbers: finite decimal numbers (no hex, no
  * booleans), and whole ones for integer. Booleans: true / false, as a boolean
- * or as that text. Dates: YYYY-MM-DD[ HH:MM[:SS]] text. Strings (and untyped):
+ * or as that text. Dates: YYYY-MM-DD[ HH:MM[:SS]]
+ * text, naming a day and time that exist. Strings (and untyped):
  * text or a number, with no ( ) ' " \ or control characters, and no comma
  * inside an IN (...) list; quotes are never doubled. Inside a quoted literal
  * the value goes in raw; outside, strings and dates are single-quoted.
@@ -205,7 +217,7 @@ function placeholderValue(name, value, type, inLiteral, inList) {
         throw reject(type === 'date' ? 'expected a date, YYYY-MM-DD (optionally with HH:MM[:SS])' : 'expected text');
     }
     const s = String(value);
-    if (type === 'date' && !DATE_RE.test(s))
+    if (type === 'date' && !isDate(s))
         throw reject('expected a date, YYYY-MM-DD (optionally with HH:MM[:SS])');
     if (UNSAFE_CHARS.test(s))
         throw reject('the value may not contain ( ) \' " \\ or control characters');
@@ -291,6 +303,50 @@ function describe(r, label) {
 function authKey(baseUrl, auth) {
     return createHash('sha256').update(`${baseUrl}\n${auth.sessionToken ?? ''}\n${auth.apiKey ?? ''}`).digest('hex');
 }
+/** One database's approved metrics and queries, read now with the caller's credentials and cached. Throws when it cannot. */
+async function fetchRunnables(c, auth, timeoutMs) {
+    let timer;
+    try {
+        const data = await Promise.race([
+            DreamFactoryService.getApiSpec(c.baseUrl, auth, { model: 'semantics' }),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), timeoutMs); }),
+        ]);
+        const value = runnablesFrom(c.name, data?.semantics);
+        cachePut(authKey(c.baseUrl, auth), value, CACHE_TTL_MS);
+        return value;
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+const sameRunnable = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/**
+ * Why a listed definition may no longer run, or undefined when it may. When the
+ * catalog cannot be read the call goes ahead: it was approved when listed, and
+ * the role still applies to the read itself.
+ */
+async function withdrawn(r, c, auth) {
+    const hit = cache.get(authKey(c.baseUrl, auth));
+    let current;
+    if (hit && hit.ttl === CACHE_TTL_MS && Date.now() - hit.at < RECHECK_AFTER_MS) {
+        current = hit.value;
+    }
+    else {
+        try {
+            current = await fetchRunnables(c, auth, RECHECK_TIMEOUT_MS);
+        }
+        catch (e) {
+            console.warn(`[semantic-tools] ${c.name}: "${r.name}" not checked again before the call (${e instanceof Error ? e.message : e})`);
+            return undefined;
+        }
+    }
+    const now = current.find(x => x.kind === r.kind && x.name === r.name);
+    if (!now)
+        return `the ${r.kind} "${r.name}" is no longer approved, so it was not run.`;
+    if (!sameRunnable(now, r))
+        return `the definition of "${r.name}" has changed since this tool was listed, so it was not run. List the tools again (or reconnect) and call it with the current definition.`;
+    return undefined;
+}
 /** Approved metrics and queries for every database the caller can see, cached 30 s per credential. */
 export async function loadSemanticRunnables(apiConfigs, auth) {
     const dbs = apiConfigs.filter(c => c.category === 'database');
@@ -299,14 +355,8 @@ export async function loadSemanticRunnables(apiConfigs, auth) {
         const hit = cacheGet(key);
         if (hit)
             return hit;
-        let timer;
         try {
-            const data = await Promise.race([
-                DreamFactoryService.getApiSpec(c.baseUrl, auth, { model: 'semantics' }),
-                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), FETCH_TIMEOUT_MS); }),
-            ]);
-            const value = runnablesFrom(c.name, data?.semantics);
-            cachePut(key, value, CACHE_TTL_MS);
+            const value = await fetchRunnables(c, auth, FETCH_TIMEOUT_MS);
             // Logged once per load (every 30 s per credential at most), not per request.
             if (value.length)
                 console.log(`[semantic-tools] ${c.name}: ${value.length} approved definition(s) loaded: ${value.map(r => `${r.kind}:${r.name}`).join(', ')}`);
@@ -316,9 +366,6 @@ export async function loadSemanticRunnables(apiConfigs, auth) {
             console.warn(`[semantic-tools] ${c.name}: semantics not loaded (${e instanceof Error ? e.message : e}); no named tools for it for ${NEGATIVE_TTL_MS / 1000} s`);
             cachePut(key, [], NEGATIVE_TTL_MS);
             return [];
-        }
-        finally {
-            clearTimeout(timer);
         }
     }));
     return lists.flat();
@@ -330,6 +377,26 @@ export function clearSemanticCache() {
 /** Test hook. */
 export function semanticCacheSize() {
     return cache.size;
+}
+const entryKey = (r) => `${r.service}\n${r.kind}\n${r.name}`;
+const PARAM_PLACEHOLDER = {
+    integer: '<integer>', number: '<number>', boolean: '<true or false>', date: '<YYYY-MM-DD>'
+};
+/**
+ * run_with for a catalog entry that is registered as a named tool: that tool
+ * and its own arguments. undefined (keep the long form) when it is not, or when
+ * the registered tool still runs an earlier definition.
+ */
+export function namedRunWith(tools) {
+    return (service, kind, entry) => {
+        if (tools.size === 0)
+            return undefined;
+        const [r] = runnablesFrom(service, kind === 'metric' ? { metrics: [entry] } : { verified_queries: [entry] });
+        const hit = r && tools.get(entryKey(r));
+        if (!hit || !sameRunnable(hit.runnable, r))
+            return undefined;
+        return { tool: hit.tool, arguments: Object.fromEntries((r.params ?? []).map(p => [p.name, PARAM_PLACEHOLDER[p.type ?? ''] ?? '<text>'])) };
+    };
 }
 /**
  * Register one tool per runnable. Pinned: under the lazy facade they stay in
@@ -372,7 +439,13 @@ export function registerSemanticTools(server, sessionManager, apiConfigs, runnab
             continue;
         }
         names.push(name);
+        if (!disabledTools?.has(name))
+            features.namedTools?.set(entryKey(r), { tool: name, runnable: r });
         registerTool(name, r.question ?? r.name, describe(r, apiConfig.name), schemaFor(r, features.compactResults), async (params, context) => {
+            const auth = getAuth(sessionManager, context.sessionId);
+            const why = await withdrawn(r, apiConfig, auth);
+            if (why)
+                return respondError(`${name}: ${why}`);
             let args;
             try {
                 args = fillArguments(r, params ?? {});
@@ -380,7 +453,6 @@ export function registerSemanticTools(server, sessionManager, apiConfigs, runnab
             catch (e) {
                 return respondError(`${name}: ${e instanceof Error ? e.message : e}`);
             }
-            const auth = getAuth(sessionManager, context.sessionId);
             return base.handler(args, context, apiConfig, auth, {});
         }, { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, pinned: true });
     }

@@ -7,6 +7,7 @@ import { registerFileApiTools } from './file-api.tools.js';
 import type { ApiConfig, ToolStyle } from '../types.js';
 import { type CallStyle, createToolRegistrar, getAuth, registerMergedTools, respond, sanitizeApiName, type ToolResponse, WRITE_VERBS } from './tool-utils.js';
 import { serviceNameMap } from './args.js';
+import { withMaskingNote } from './masking-note.js';
 
 type ToolDefinition = {
   name: string;
@@ -44,22 +45,42 @@ export function adaptQueryTemplates(model: any, call: CallStyle = {}): any {
  * each into the exact call this server accepts, the way adaptQueryTemplates
  * does for query templates: `{prefix}_{verb}` in prefixed mode, `service`
  * added to the arguments in merged multi-database mode. The informational
- * `service` key is dropped since the call now encodes it.
+ * `service` key is dropped since the call now encodes it. An entry offered as
+ * a named tool (call.runWith, semantic_tools) points at that tool instead.
  */
-export function adaptSemantics(data: any, call: CallStyle = {}): any {
+export function adaptSemantics(data: any, call: CallStyle = {}, service = ''): any {
   const semantics = data?.semantics;
   if (!semantics || typeof semantics !== 'object') return data;
-  for (const list of [semantics.metrics, semantics.verified_queries]) {
+  let named = 0;
+  let long = 0;
+  for (const [kind, list] of [['metric', semantics.metrics], ['query', semantics.verified_queries]] as const) {
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       const run = entry?.run_with;
       if (!run || typeof run.tool !== 'string') continue;
+      const tool = call.runWith?.(service, kind, entry);
+      if (tool) {
+        entry.run_with = tool;
+        named++;
+        continue;
+      }
+      long++;
       if (call.prefix) run.tool = `${call.prefix}_${run.tool}`;
       if (call.service) run.arguments = { ...(run.arguments ?? {}), service: call.service };
       delete run.service;
     }
   }
+  if (named > 0 && typeof semantics.guidance === 'string') semantics.guidance = namedGuidance(semantics.guidance, long > 0);
   return data;
+}
+
+/** df-semantic's sentence on filling {param} placeholders, which a named tool does itself. */
+const FILL_PLACEHOLDERS = /filling \{param\} placeholders with the caller's values \([^)]*\)/;
+
+function namedGuidance(guidance: string, mixed: boolean): string {
+  const replace = "replacing each <...> argument with the caller's value";
+  if (!FILL_PLACEHOLDERS.test(guidance)) return `${guidance} In run_with, call the tool ${replace}.`;
+  return guidance.replace(FILL_PLACEHOLDERS, fill => mixed ? `${replace} and ${fill}` : replace);
 }
 
 /** Default page for get_table_data when the caller sets no limit. */
@@ -272,7 +293,7 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
       if (!data.semantics) {
         return respond({ semantics: null, note: 'No approved business definitions for this database. Use get_data_model.' });
       }
-      return respond(adaptSemantics(data, call));
+      return respond(adaptSemantics(data, call, apiConfig.name));
     }
   },
   {
@@ -299,7 +320,7 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
       if (f.compactResults) model = slimDataModel(model, { tables: args?.tables, samples: args?.samples, detail: args?.detail });
       if (f.semanticCatalog) model = dropTemplates(model, args?.templates);
       model = adaptQueryTemplates(model, call);
-      return respond(f.semanticCatalog ? adaptSemantics(model, call) : model);
+      return respond(f.semanticCatalog ? adaptSemantics(model, call, apiConfig.name) : model);
     }
   },
   {
@@ -350,8 +371,9 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
       // compact_results only; off, 1.4.1 sends the read through unchanged.
       const wantsAll = args?.count_only || (Array.isArray(args?.ids) && args.ids.length > 0);
       const params = f.compactResults && args?.limit === undefined && !wantsAll ? { ...args, limit: DEFAULT_ROW_LIMIT, include_count: args?.include_count ?? true } : args;
-      const data = await DreamFactoryService.getTableData(apiConfig.baseUrl, auth, params);
-      return respond(data);
+      const rewrites = new Set<string>();
+      const data = await DreamFactoryService.getTableData(apiConfig.baseUrl, auth, params, rewrites);
+      return respond(withMaskingNote(data, rewrites));
     }
   },
   {
@@ -527,11 +549,12 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
       } : {})
     }),
     handler: async (args, _context, apiConfig, auth) => {
+      const rewrites = new Set<string>();
       const data = await DreamFactoryService.aggregateData(apiConfig.baseUrl, auth, args, {
         aliases: f.semanticCatalog,
         groupLimit: f.compactResults ? (args?.limit ?? DEFAULT_GROUP_LIMIT) : undefined
-      });
-      return respond(data);
+      }, rewrites);
+      return respond(withMaskingNote(data, rewrites));
     }
   }
   ];
@@ -569,12 +592,14 @@ function registerMergedDatabaseTools(
   sessionManager: SessionService,
   dbConfigs: ApiConfig[],
   disabledTools?: Set<string>,
-  tools: ToolDefinition[] = BASE_TOOLS
+  tools: ToolDefinition[] = BASE_TOOLS,
+  runWith?: CallStyle['runWith']
 ) {
   registerMergedTools(server, sessionManager, dbConfigs, tools, {
     targetNoun: 'database',
     logLabel: 'merged-tools',
-    disabledTools
+    disabledTools,
+    runWith
   });
 }
 
@@ -585,7 +610,8 @@ export function registerDreamFactoryTools(
   disabledTools?: Set<string>,
   toolStyle: ToolStyle = 'prefixed',
   allowWrites = true,
-  features: ToolFeatures = {}
+  features: ToolFeatures = {},
+  runWith?: CallStyle['runWith']
 ) {
   const registerTool = createToolRegistrar(server, disabledTools);
   // The database verbs for this endpoint's opt-ins (1.4.1's when all are off).
@@ -605,7 +631,7 @@ export function registerDreamFactoryTools(
   const tools = allowWrites ? BASE_TOOLS : BASE_TOOLS.filter(t => !WRITE_VERBS.has(t.name));
 
   if (toolStyle === 'merged') {
-    registerMergedDatabaseTools(server, sessionManager, dbConfigs, disabledTools, tools);
+    registerMergedDatabaseTools(server, sessionManager, dbConfigs, disabledTools, tools, runWith);
   } else {
     // Register prefixed tools for each database API
     for (const apiConfig of dbConfigs) {
@@ -623,7 +649,7 @@ export function registerDreamFactoryTools(
           tool.schema,
           async (params, context) => {
             const auth = getAuth(sessionManager, context.sessionId);
-            return tool.handler(params, context, apiConfig, auth, { prefix });
+            return tool.handler(params, context, apiConfig, auth, { prefix, runWith });
           }
         );
       }

@@ -69,12 +69,14 @@ async function connect(apis: ApiConfig[], runnables: SemanticRunnable[], opts: {
 const names = async (c: Client) => (await c.listTools()).tools.map(t => t.name);
 const auth = { apiKey: 'k' };
 
-test('opt-in: semantic_tools is off unless explicitly on', () => {
-  assert.equal(parseMcpConfig({}).semanticTools, false);
-  assert.equal(parseMcpConfig({ semantic_tools: false }).semanticTools, false);
-  assert.equal(parseMcpConfig({ semantic_tools: 'yes' }).semanticTools, false);
-  assert.equal(parseMcpConfig({ semantic_tools: true }).semanticTools, true);
-  assert.equal(parseMcpConfig({ semantic_tools: 1 }).semanticTools, true);
+test('opt-in: named tools need semantic_tools and semantic_catalog explicitly on', () => {
+  const on = (semantic_tools?: unknown, semantic_catalog: unknown = true) => parseMcpConfig({ semantic_tools, semantic_catalog }).semanticTools;
+  assert.equal(on(), false);
+  assert.equal(on(false), false);
+  assert.equal(on('yes'), false);
+  assert.equal(on(true), true);
+  assert.equal(on(1), true);
+  for (const off of [false, 0, undefined, null]) assert.equal(parseMcpConfig({ semantic_tools: true, semantic_catalog: off }).semanticTools, false, String(off));
 });
 
 test('no runnables: the tool list is unchanged', async () => {
@@ -361,6 +363,11 @@ test('accepted values follow df-semantic Placeholders', () => {
   assert.throws(() => fill('(s = {s})', 's', ['a']), /expected text/);
   assert.equal(fill('(s = {s})', 's', 5), "(s = '5')");
   assert.throws(() => fill('(t = {t})', 't', 20260101, 'date'), /expected a date/);
+  // The day and time have to exist.
+  for (const v of ['2025-13-45', '2025-02-29', '2025-04-31', '2025-00-10', '2025-01-00', '0000-01-01', '2025-02-30 10:00', '2025-01-01 24:00', '2025-01-01 10:60', '2025-01-01 10:00:61']) {
+    assert.throws(() => fill('(t = {t})', 't', v, 'date'), /parameter "t": expected a date, YYYY-MM-DD/, v);
+  }
+  for (const v of ['2024-02-29', '1999-12-31T23:59', '0099-01-01']) assert.equal(fill('(t = {t})', 't', v, 'date'), `(t = '${v}')`);
 });
 
 test('every declared param is a required argument, whatever the entry says', async () => {
@@ -399,4 +406,97 @@ test('grouped metrics take a limit when groups are capped (compact_results), oth
   assert.equal(schemaFor(grouped, true).safeParse({ limit: 5001 }).success, false);
   assert.equal(fillArguments(grouped, { limit: 600 }).limit, 600);
   assert.equal(fillArguments(grouped, {}).limit, undefined);
+});
+
+const errorText = (r: any): string => { assert.equal(r.isError, true); return r.content[0].text; };
+
+test('a call checks the definition again once the cached copy is over 2 s old', async () => {
+  let block: any = structuredClone(SEMANTICS);
+  let fetches = 0;
+  (DreamFactoryService as any).getApiSpec = async () => { fetches++; if (block instanceof Error) throw block; return { semantics: structuredClone(block) }; };
+  await withClock(async set => {
+    const t = 3_000_000;
+    set(t);
+    const c = await connect([db('hr')], await loadSemanticRunnables([db('hr')], auth));
+    const call = () => c.callTool({ name: 'metric_headcount', arguments: {} });
+
+    set(t + 1_000);
+    assert.ok(!(await call()).isError);
+    assert.equal(fetches, 1, 'a fresh copy is trusted');
+    set(t + 3_000);
+    assert.ok(!(await call()).isError);
+    assert.equal(fetches, 2, 'an older one is read again, unchanged: the call runs');
+    assert.equal(calls.length, 2);
+
+    // Edited and approved again: not the definition this tool was listed with.
+    block.metrics[0].run_with.arguments.filter = 'x = 1';
+    set(t + 6_000);
+    assert.match(errorText(await call()), /^metric_headcount: the definition of "Headcount" has changed/);
+    // Deleted or back to draft.
+    block.metrics.shift();
+    set(t + 9_000);
+    assert.match(errorText(await call()), /^metric_headcount: the metric "Headcount" is no longer approved/);
+    // Nothing approved any more.
+    block = null;
+    set(t + 12_000);
+    assert.match(errorText(await call()), /no longer approved/);
+    assert.equal(calls.length, 2, 'none of those ran');
+  });
+});
+
+test('a catalog that cannot be read does not break a call, nor empty the cached list', async () => {
+  await withClock(async set => {
+    set(4_000_000);
+    const c = await connect([db('hr')], await loadSemanticRunnables([db('hr')], auth));
+    (DreamFactoryService as any).getApiSpec = async () => { throw new Error('boom'); };
+    set(4_000_000 + 5_000);
+    assert.ok(!(await c.callTool({ name: 'metric_headcount', arguments: {} })).isError);
+    assert.equal((await loadSemanticRunnables([db('hr')], auth)).length, 3);
+  });
+});
+
+test('get_semantics and get_data_model point run_with at the named tool', async () => {
+  const guidance = "run it with its run_with tool and arguments, filling {param} placeholders with the caller's values (quote strings and dates unless the filter already quotes them). Tables under other_tables";
+  let block: any = { guidance, ...structuredClone(SEMANTICS) };
+  (DreamFactoryService as any).getApiSpec = async () => ({ semantics: structuredClone(block) });
+  const read = async (style: ToolStyle, apis: ApiConfig[], tool: string, named = true) => {
+    clearSemanticCache();
+    const sessions = new SessionService();
+    sessions.setDefaultConfig({ url: 'http://df', apiKey: 'k', apiConfigs: apis });
+    const loaded = named ? await loadSemanticRunnables(apis, auth) : [];
+    return async () => {
+      const server = createServer('svc', apis, sessions, undefined, undefined, 'off', style, true, { semanticRunnables: loaded, semanticCatalog: true });
+      const client = new Client({ name: 'claude-code', version: '1' });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await server.connect(a);
+      await client.connect(b);
+      const r: any = await client.callTool({ name: tool, arguments: tool === 'get_semantics' && apis.length > 1 ? { service: 'hr' } : {} });
+      return JSON.parse(r.content[0].text).semantics;
+    };
+  };
+  for (const [style, apis, tool, prefix] of [
+    ['merged', [db('hr')], 'get_semantics', ''],
+    ['merged', [db('hr'), db('crm')], 'get_semantics', 'hr_'],
+    ['prefixed', [db('hr')], 'hr_get_semantics', 'hr_'],
+    ['prefixed', [db('hr')], 'hr_get_data_model', 'hr_']
+  ] as Array<[ToolStyle, ApiConfig[], string, string]>) {
+    const s = await (await read(style, apis, tool))();
+    assert.deepEqual(s.metrics[0].run_with, { tool: `${prefix}metric_headcount`, arguments: {} }, tool);
+    assert.deepEqual(s.metrics[1].run_with, { tool: `${prefix}metric_payroll_by_dept`, arguments: { dept: '<text>' } });
+    assert.deepEqual(s.verified_queries[0].run_with, { tool: `${prefix}query_employee_current_salary`, arguments: { emp_no: '<integer>' } });
+    assert.equal(s.guidance, "run it with its run_with tool and arguments, replacing each <...> argument with the caller's value. Tables under other_tables");
+  }
+
+  // Named tools off: the long form and df-semantic's guidance, untouched.
+  const off = await (await read('merged', [db('hr')], 'get_semantics', false))();
+  assert.deepEqual(off.metrics[1].run_with, { tool: 'aggregate_data', arguments: SEMANTICS.metrics[1].run_with.arguments });
+  assert.equal(off.guidance, guidance);
+
+  // Edited since the tools were listed: the long form, which is current; the rest stay named.
+  const later = await read('merged', [db('hr')], 'get_semantics');
+  block.metrics[0].run_with.arguments.filter = 'x = 1';
+  const mixed = await later();
+  assert.equal(mixed.metrics[0].run_with.tool, 'aggregate_data');
+  assert.equal(mixed.metrics[1].run_with.tool, 'metric_payroll_by_dept');
+  assert.match(mixed.guidance, /replacing each <...> argument .* and filling \{param\} placeholders/);
 });

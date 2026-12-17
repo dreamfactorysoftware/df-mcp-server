@@ -379,7 +379,7 @@ class McpDaemonClient
      *
      * @param array<string, mixed> $config
      * @param array<int, array<string, mixed>> $availableServices
-     * @param array<string, mixed> $semantics approved catalog per database service, as the role sees it (semantic_tools)
+     * @param array<string, mixed> $semantics approved catalog per database service, as the role sees it (semantic_catalog and semantic_tools)
      * @return array<string, mixed> the daemon's preview, or ['error' => string, 'status' => int]
      */
     public function catalogPreview(
