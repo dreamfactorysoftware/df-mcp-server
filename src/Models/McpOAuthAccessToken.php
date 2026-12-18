@@ -3,8 +3,15 @@
 namespace DreamFactory\Core\McpServer\Models;
 
 use Carbon\Carbon;
+use DreamFactory\Core\McpServer\Models\Casts\EncryptedSessionToken;
+use DreamFactory\Core\McpServer\Utility\OAuthTokenDigest;
 use Illuminate\Database\Eloquent\Model;
 
+/**
+ * An MCP OAuth grant. access_token and refresh_token hold digests of the values
+ * issued to the client (OAuthTokenDigest), and df_session_token is kept
+ * encrypted with the application key.
+ */
 class McpOAuthAccessToken extends Model
 {
     const UPDATED_AT = null;
@@ -27,11 +34,23 @@ class McpOAuthAccessToken extends Model
 
     protected $casts = [
         'user_id' => 'integer',
+        'df_session_token' => EncryptedSessionToken::class,
         'expires_at' => 'datetime',
         'refresh_token_expires_at' => 'datetime',
     ];
 
     protected $hidden = ['df_session_token'];
+
+    /**
+     * The access token as issued to the client, on the instance that issued it.
+     */
+    public ?string $plainAccessToken = null;
+
+    /**
+     * The refresh token as issued to the client, on the instance that issued
+     * it or was found by it.
+     */
+    public ?string $plainRefreshToken = null;
 
     /**
      * Access token lifetime in hours
@@ -51,9 +70,9 @@ class McpOAuthAccessToken extends Model
         $accessToken = bin2hex(random_bytes(32));
         $refreshToken = bin2hex(random_bytes(32));
 
-        return static::create([
-            'access_token' => $accessToken,
-            'refresh_token' => $refreshToken,
+        $token = static::create([
+            'access_token' => OAuthTokenDigest::of($accessToken),
+            'refresh_token' => OAuthTokenDigest::of($refreshToken),
             'client_id' => $data['client_id'],
             'client_name' => $data['client_name'] ?? null,
             'user_id' => $data['user_id'],
@@ -64,6 +83,10 @@ class McpOAuthAccessToken extends Model
             'expires_at' => Carbon::now()->addHours(self::ACCESS_TOKEN_LIFETIME_HOURS),
             'refresh_token_expires_at' => Carbon::now()->addDays(self::REFRESH_TOKEN_LIFETIME_DAYS),
         ]);
+        $token->plainAccessToken = $accessToken;
+        $token->plainRefreshToken = $refreshToken;
+
+        return $token;
     }
 
     /**
@@ -71,9 +94,10 @@ class McpOAuthAccessToken extends Model
      */
     public static function findValidAccessToken(string $token): ?self
     {
-        return static::where('access_token', $token)
+        return static::whereIn('access_token', OAuthTokenDigest::lookupValues($token))
             ->where('expires_at', '>', Carbon::now())
-            ->first();
+            ->get()
+            ->first(fn (self $row) => OAuthTokenDigest::matches($row->access_token, $token));
     }
 
     /**
@@ -81,9 +105,15 @@ class McpOAuthAccessToken extends Model
      */
     public static function findValidRefreshToken(string $token): ?self
     {
-        return static::where('refresh_token', $token)
+        $found = static::whereIn('refresh_token', OAuthTokenDigest::lookupValues($token))
             ->where('refresh_token_expires_at', '>', Carbon::now())
-            ->first();
+            ->get()
+            ->first(fn (self $row) => OAuthTokenDigest::matches($row->refresh_token, $token));
+        if ($found) {
+            $found->plainRefreshToken = $token;
+        }
+
+        return $found;
     }
 
     /**
@@ -94,9 +124,18 @@ class McpOAuthAccessToken extends Model
     public function refresh(bool $rotateRefreshToken = false): self
     {
         if ($rotateRefreshToken) {
-            $this->refresh_token = bin2hex(random_bytes(32));
+            $this->plainRefreshToken = bin2hex(random_bytes(32));
+            $this->refresh_token = OAuthTokenDigest::of($this->plainRefreshToken);
+        } else {
+            // A row written by an earlier version holds the refresh token as issued.
+            $this->refresh_token = OAuthTokenDigest::storedForm($this->refresh_token);
         }
-        $this->access_token = bin2hex(random_bytes(32));
+        if (!EncryptedSessionToken::isEncrypted($this->getRawOriginal('df_session_token'))) {
+            // Such a row also keeps the session token unencrypted.
+            $this->df_session_token = $this->df_session_token;
+        }
+        $this->plainAccessToken = bin2hex(random_bytes(32));
+        $this->access_token = OAuthTokenDigest::of($this->plainAccessToken);
         $this->expires_at = Carbon::now()->addHours(self::ACCESS_TOKEN_LIFETIME_HOURS);
         $this->save();
 

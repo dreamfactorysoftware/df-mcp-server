@@ -206,13 +206,13 @@ class OAuthClientNameAttributionTest extends TestCase
         $tokenA = $this->issueToken(McpOAuthClient::findByClientId(self::CLIENT_ID)?->registeredNameFor(self::A_URI));
         $tokenB = $this->issueToken(McpOAuthClient::findByClientId(self::CLIENT_ID)?->registeredNameFor(self::B_URI));
 
-        $this->assertSame('Client A', RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken($tokenA->access_token)));
-        $this->assertSame('Client B', RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken($tokenB->access_token)));
-        $this->assertSame('Client A', RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken($legacy->access_token)), 'old tokens fall back to the row name');
+        $this->assertSame('Client A', RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken($tokenA->plainAccessToken)));
+        $this->assertSame('Client B', RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken($tokenB->plainAccessToken)));
+        $this->assertSame('Client A', RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken($legacy->plainAccessToken)), 'old tokens fall back to the row name');
 
         // A refresh keeps the token row, so it keeps its client.
         $tokenB->refresh();
-        $this->assertSame('Client B', RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken($tokenB->access_token)));
+        $this->assertSame('Client B', RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken($tokenB->plainAccessToken)));
     }
 
     public function testARowRegisteredBeforeTheUpgradeKeepsLoggingItsName(): void
@@ -243,7 +243,7 @@ class OAuthClientNameAttributionTest extends TestCase
         ]);
 
         $nameFor = fn (string $uri) => RequestLogger::resolveClientName(McpOAuthAccessToken::findValidAccessToken(
-            $this->issueToken(McpOAuthClient::findByClientId(self::CLIENT_ID)?->registeredNameFor($uri))->access_token
+            $this->issueToken(McpOAuthClient::findByClientId(self::CLIENT_ID)?->registeredNameFor($uri))->plainAccessToken
         ));
 
         $this->assertSame('Claude Code', $nameFor($legacyUri), 'the legacy client re-authorizing on its own URI');
@@ -305,6 +305,7 @@ class OAuthClientNameAttributionTest extends TestCase
 
         $container->instance('db', $capsule->getDatabaseManager());
         $container->instance('db.schema', $capsule->getConnection()->getSchemaBuilder());
+        $container->instance('encrypter', new \Illuminate\Encryption\Encrypter(random_bytes(32), 'AES-256-CBC'));
         \Illuminate\Support\Facades\Facade::clearResolvedInstances();
         \Illuminate\Support\Facades\Facade::setFacadeApplication($container);
         $this->container = $container;
