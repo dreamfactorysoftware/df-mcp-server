@@ -335,6 +335,18 @@ class McpHealthTest extends TestCase
         $this->assertNull($old['details']['enabled']);
     }
 
+    public function testFunctionToolsCheckWhenAllScriptingIsDisabled(): void
+    {
+        $probe = fn (string $url): array => ['status' => 200, 'body' => json_encode(['status' => 'ok', 'function_tools' => true])];
+        foreach ([true, false] as $daemonRunsThem) {
+            $r = McpHealth::report($this->config(), self::ORIGIN, self::ORIGIN, $probe, fn () => 'v20.11.0', null, 2, true);
+            $c = $this->check($r, 'function_tools');
+            $this->assertSame('ok', $c['status']);
+            $this->assertSame('Function tools are not available while all scripting is disabled for this instance (DF_SCRIPTING_DISABLE).', $c['message']);
+            $this->assertSame(['enabled' => false, 'configured' => 2], $c['details']);
+        }
+    }
+
     public function testNodeMissingWithLocalDeadDaemonIsTheHeadlineError(): void
     {
         $probe = function (): array {
