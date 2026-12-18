@@ -406,6 +406,11 @@ service's `oauth_client_secret` is only for clients an administrator configures 
 example, clients that cannot register dynamically); such a client may skip PKCE but must send the
 secret, and a wrong secret is always refused.
 
+The system database keeps a SHA-256 digest of each access token, refresh token and authorization
+code, and the DreamFactory session token behind a grant encrypted with the application key
+(`APP_KEY`). `php artisan migrate` converts grants made by earlier versions, so connected clients
+keep working. Changing `APP_KEY` ends existing grants; their clients connect again.
+
 First-party callers with a DreamFactory session token can skip OAuth:
 
 ```

@@ -179,17 +179,18 @@ class DcrPublicClientPkceTest extends TestCase
             'df_session_token' => 'jwt',
             'user_email' => 'admin@example.com',
         ]);
-        $firstRefresh = $token->refresh_token;
-        $firstAccess = $token->access_token;
+        $firstRefresh = $token->plainRefreshToken;
+        $firstAccess = $token->plainAccessToken;
 
         $token->refresh();
-        $this->assertSame($firstRefresh, $token->refresh_token, 'confidential refresh keeps the refresh token');
-        $this->assertNotSame($firstAccess, $token->access_token);
+        $this->assertSame($firstRefresh, $token->plainRefreshToken, 'confidential refresh keeps the refresh token');
+        $this->assertNotSame($firstAccess, $token->plainAccessToken);
+        $this->assertNotNull(McpOAuthAccessToken::findValidRefreshToken($firstRefresh));
 
         $token->refresh(true);
-        $this->assertNotSame($firstRefresh, $token->refresh_token, 'public refresh rotates the refresh token');
+        $this->assertNotSame($firstRefresh, $token->plainRefreshToken, 'public refresh rotates the refresh token');
         $this->assertNull(McpOAuthAccessToken::findValidRefreshToken($firstRefresh), 'the old refresh token is dead');
-        $this->assertNotNull(McpOAuthAccessToken::findValidRefreshToken($token->refresh_token));
+        $this->assertNotNull(McpOAuthAccessToken::findValidRefreshToken($token->plainRefreshToken));
     }
 
     // ---- helpers ------------------------------------------------------------
@@ -203,6 +204,7 @@ class DcrPublicClientPkceTest extends TestCase
 
         $container->instance('db', $capsule->getDatabaseManager());
         $container->instance('db.schema', $capsule->getConnection()->getSchemaBuilder());
+        $container->instance('encrypter', new \Illuminate\Encryption\Encrypter(random_bytes(32), 'AES-256-CBC'));
         \Illuminate\Support\Facades\Facade::clearResolvedInstances();
         \Illuminate\Support\Facades\Facade::setFacadeApplication($container);
         $this->container = $container;

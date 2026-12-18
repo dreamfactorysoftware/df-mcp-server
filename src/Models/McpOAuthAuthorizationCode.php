@@ -3,9 +3,16 @@
 namespace DreamFactory\Core\McpServer\Models;
 
 use Carbon\Carbon;
+use DreamFactory\Core\McpServer\Models\Casts\EncryptedSessionToken;
 use DreamFactory\Core\McpServer\Utility\OAuthClientPolicy;
+use DreamFactory\Core\McpServer\Utility\OAuthTokenDigest;
 use Illuminate\Database\Eloquent\Model;
 
+/**
+ * An MCP OAuth authorization code. code holds a digest of the value sent to
+ * the client (OAuthTokenDigest), and df_session_token is kept encrypted with
+ * the application key.
+ */
 class McpOAuthAuthorizationCode extends Model
 {
     const UPDATED_AT = null;
@@ -28,10 +35,16 @@ class McpOAuthAuthorizationCode extends Model
 
     protected $casts = [
         'user_id' => 'integer',
+        'df_session_token' => EncryptedSessionToken::class,
         'expires_at' => 'datetime',
     ];
 
     protected $hidden = ['df_session_token'];
+
+    /**
+     * The code as sent to the client, on the instance that issued it.
+     */
+    public ?string $plainCode = null;
 
     /**
      * Code expiration time in minutes
@@ -48,8 +61,8 @@ class McpOAuthAuthorizationCode extends Model
 
         $code = bin2hex(random_bytes(32));
 
-        return static::create([
-            'code' => $code,
+        $authCode = static::create([
+            'code' => OAuthTokenDigest::of($code),
             'client_id' => $data['client_id'],
             'user_id' => $data['user_id'],
             'redirect_uri' => $data['redirect_uri'],
@@ -61,6 +74,9 @@ class McpOAuthAuthorizationCode extends Model
             'user_name' => $data['user_name'] ?? null,
             'expires_at' => Carbon::now()->addMinutes(self::CODE_LIFETIME_MINUTES),
         ]);
+        $authCode->plainCode = $code;
+
+        return $authCode;
     }
 
     /**
@@ -68,9 +84,10 @@ class McpOAuthAuthorizationCode extends Model
      */
     public static function findValidCode(string $code): ?self
     {
-        return static::where('code', $code)
+        return static::whereIn('code', OAuthTokenDigest::lookupValues($code))
             ->where('expires_at', '>', Carbon::now())
-            ->first();
+            ->get()
+            ->first(fn (self $row) => OAuthTokenDigest::matches($row->code, $code));
     }
 
     /**
