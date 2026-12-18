@@ -5,6 +5,7 @@ namespace DreamFactory\Core\McpServer\Client;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use DreamFactory\Core\McpServer\Support\FunctionTools;
 use DreamFactory\Core\McpServer\Support\InternalKey;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -45,7 +46,7 @@ class McpDaemonClient
     {
         $envelope = (object) [
             '_mcpPayload' => $payload,
-            '_mcpConfig' => $config,
+            '_mcpConfig' => FunctionTools::withAvailableTools($config),
             '_mcpAvailableServices' => $availableServices ?: [],
         ];
         if ($this->secretFields) {
@@ -390,7 +391,7 @@ class McpDaemonClient
     ): array {
         $body = [
             'serviceName'           => $mcpService,
-            '_mcpConfig'            => $config ?: (object) [],
+            '_mcpConfig'            => FunctionTools::withAvailableTools($config) ?: (object) [],
             '_mcpAvailableServices' => array_values($availableServices),
             'clientName'            => $clientName,
         ];

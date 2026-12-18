@@ -6,6 +6,7 @@ use DreamFactory\Core\Http\Controllers\Controller;
 use DreamFactory\Core\McpServer\Client\McpDaemonClient;
 use DreamFactory\Core\McpServer\Enums\McpServiceTypes;
 use DreamFactory\Core\McpServer\Support\DaemonTarget;
+use DreamFactory\Core\McpServer\Support\FunctionTools;
 use DreamFactory\Core\McpServer\Support\SecretFieldManifest;
 use DreamFactory\Core\McpServer\Models\McpCustomTool;
 use DreamFactory\Core\McpServer\Models\McpOAuthAccessToken;
@@ -153,6 +154,10 @@ class McpStreamController extends Controller
         // Resolve lookup placeholders in custom tool configs (headers, URLs, parameters).
         // Must run AFTER setSessionData() so the user's lookup maps are populated.
         // Function bodies are excluded — they receive secrets via the secrets object below.
+        // Function tools are left out while all scripting is disabled for this instance.
+        if (is_array($config)) {
+            $config = FunctionTools::withAvailableTools($config);
+        }
         if (!empty($config['custom_tools']) && is_array($config['custom_tools'])) {
             $functionBodies = [];
             foreach ($config['custom_tools'] as $i => $tool) {

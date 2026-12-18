@@ -4,6 +4,7 @@ namespace DreamFactory\Core\McpServer\Models;
 
 use DreamFactory\Core\Enums\ServiceTypeGroups;
 use DreamFactory\Core\Exceptions\BadRequestException;
+use DreamFactory\Core\McpServer\Support\FunctionTools;
 use DreamFactory\Core\McpServer\Utility\AvailableServices;
 use DreamFactory\Core\Models\BaseServiceConfigModel;
 use DreamFactory\Core\Models\Service;
@@ -130,6 +131,7 @@ class McpServerConfig extends BaseServiceConfigModel
     public static function setConfig($id, $config, $local_config = null)
     {
         $customTools = $config['custom_tools'] ?? null;
+        FunctionTools::checkAvailable($customTools);
         unset($config['custom_tools']);
 
         // Read-only projection of the OAuth client row — never written back.
