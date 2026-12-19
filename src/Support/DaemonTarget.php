@@ -15,6 +15,17 @@ final class DaemonTarget
     public const DATA_DEFAULT_URL = 'http://127.0.0.1:8006';
     public const SYSTEM_DEFAULT_URL = 'http://127.0.0.1:3700';
 
+    /** Seconds a connection test to APP_URL may take before the daemons are given 127.0.0.1 instead. */
+    public const PROBE_TIMEOUT = 1.0;
+    /** Seconds the result of that test is reused (in this process and in a small file under storage/framework). */
+    public const PROBE_TTL = 300;
+
+    /** @var array<string, array{0: bool, 1: int}> connection test results by "host:port": [reachable, checked at] */
+    private static array $probes = [];
+
+    /** @var (callable(string, int, float): bool)|null replaces the connection test (tests) */
+    public static $connector = null;
+
     /**
      * @param string|null $type      Service type name (e.g. 'mcp', 'system_mcp').
      * @param array|null  $mcpConfig The `mcp` config array. When null, the
@@ -70,37 +81,128 @@ final class DaemonTarget
      *
      * The address is decided by the server, never by the incoming request:
      * the configured base URL for this target when set (MCP_SYSTEM_DAEMON_BASE_URL
-     * or MCP_INTERNAL_BASE_URL), else APP_URL, else the loopback address of the
-     * local web server (http://127.0.0.1 on the port this request arrived on).
+     * or MCP_INTERNAL_BASE_URL); else APP_URL when it is set and this server can
+     * connect to it; else the loopback address of the local web server
+     * (http://127.0.0.1 on the port this request arrived on).
      */
     public static function apiBaseUrl(array $target): string
     {
         $appUrl = null;
         if (function_exists('config')) {
             try {
-                $appUrl = config('app.url');
+                // app.url is never empty (the framework default is http://localhost),
+                // so APP_URL is read from this package's config (null when unset)
+                $appUrl = config('mcp.app_url');
             } catch (\Throwable $e) {
                 $appUrl = null;
             }
         }
 
-        return self::internalBaseUrl($target, is_string($appUrl) ? $appUrl : null, $_SERVER['SERVER_PORT'] ?? null)
-            . '/api/v2';
+        return self::internalBaseUrl(
+            $target,
+            is_string($appUrl) ? $appUrl : null,
+            $_SERVER['SERVER_PORT'] ?? null,
+            [self::class, 'canConnect']
+        ) . '/api/v2';
     }
 
     /**
      * Base URL (no trailing slash) DreamFactory is called back on: the target's
-     * configured base URL, else $appUrl, else http://127.0.0.1[:$serverPort].
+     * configured base URL, else $appUrl when $reachable accepts it (or no test is
+     * given), else http://127.0.0.1[:$serverPort].
+     *
+     * @param (callable(string): bool)|null $reachable
      */
-    public static function internalBaseUrl(array $target, ?string $appUrl, int|string|null $serverPort): string
-    {
-        foreach ([$target['base_url'] ?? null, $appUrl] as $candidate) {
-            if (is_string($candidate) && self::isHttpUrl($candidate)) {
-                return rtrim(trim($candidate), '/');
+    public static function internalBaseUrl(
+        array $target,
+        ?string $appUrl,
+        int|string|null $serverPort,
+        ?callable $reachable = null
+    ): string {
+        $configured = $target['base_url'] ?? null;
+        if (is_string($configured) && self::isHttpUrl($configured)) {
+            return rtrim(trim($configured), '/');
+        }
+        if (is_string($appUrl) && self::isHttpUrl($appUrl)) {
+            $appUrl = rtrim(trim($appUrl), '/');
+            if ($reachable === null || $reachable($appUrl)) {
+                return $appUrl;
             }
         }
 
         return self::loopbackBaseUrl($serverPort);
+    }
+
+    /**
+     * True when this server can open a TCP connection to $url's host and port
+     * (at most PROBE_TIMEOUT seconds). The result is reused for PROBE_TTL
+     * seconds. When the test itself cannot run, the URL is used.
+     */
+    public static function canConnect(string $url): bool
+    {
+        try {
+            $parts = parse_url($url);
+            $host = (string) ($parts['host'] ?? '');
+            $port = (int) ($parts['port'] ?? (strtolower((string) ($parts['scheme'] ?? '')) === 'https' ? 443 : 80));
+            if ($host === '') {
+                return true;
+            }
+            $key = strtolower($host) . ':' . $port;
+            $now = time();
+            if (isset(self::$probes[$key]) && self::$probes[$key][1] > $now - self::PROBE_TTL) {
+                return self::$probes[$key][0];
+            }
+            $file = self::probeFile($key);
+            if ($file && is_file($file) && ($at = @filemtime($file)) !== false && $at > $now - self::PROBE_TTL
+                && in_array($v = @file_get_contents($file), ['0', '1'], true)) {
+                self::$probes[$key] = [$v === '1', $at];
+
+                return $v === '1';
+            }
+            if (self::$connector !== null) {
+                $ok = (bool) (self::$connector)($host, $port, self::PROBE_TIMEOUT);
+            } else {
+                $fp = @stream_socket_client('tcp://' . $host . ':' . $port, $errno, $error, self::PROBE_TIMEOUT);
+                $ok = is_resource($fp);
+                if ($ok) {
+                    fclose($fp);
+                }
+            }
+            self::$probes[$key] = [$ok, $now];
+            if ($file) {
+                if (!$ok && class_exists(\Illuminate\Support\Facades\Log::class)) {
+                    try {
+                        \Illuminate\Support\Facades\Log::warning("MCP daemons call DreamFactory back on 127.0.0.1: APP_URL ($host:$port)"
+                            . ' cannot be reached from this server. Set MCP_INTERNAL_BASE_URL to choose the address.');
+                    } catch (\Throwable $e) {
+                    }
+                }
+                $tmp = $file . '.' . bin2hex(random_bytes(3)) . '.tmp';
+                if (@file_put_contents($tmp, $ok ? '1' : '0') !== false) {
+                    @rename($tmp, $file) || @unlink($tmp);
+                }
+            }
+
+            return $ok;
+        } catch (\Throwable $e) {
+            return true;
+        }
+    }
+
+    /** File that shares a connection test result between processes, or null when storage is not available. */
+    private static function probeFile(string $key): ?string
+    {
+        try {
+            return function_exists('storage_path') ? storage_path('framework/mcp-callback-' . substr(sha1($key), 0, 12)) : null;
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /** Forgets connection test results kept in this process (tests). */
+    public static function forgetProbes(): void
+    {
+        self::$probes = [];
     }
 
     /** http://127.0.0.1 on the given port of the local web server (no port suffix for 80 or unknown). */

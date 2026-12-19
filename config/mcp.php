@@ -4,14 +4,18 @@ return [
     // Cache TTL (seconds) for function bodies fetched from SCM services (GitHub/GitLab/Bitbucket)
     'scm_cache_ttl' => env('MCP_SCM_CACHE_TTL', 300),
 
+    // APP_URL as set in the environment (null when it is not set; app.url then holds the
+    // framework default). The daemons call it back only while this server can connect to it.
+    'app_url' => env('APP_URL'),
+
     // Daemon configuration
     'daemon' => [
         'enabled' => env('MCP_DAEMON_ENABLED', true),
         'url' => env('MCP_DAEMON_URL', 'http://127.0.0.1:8006'),
         'host' => env('MCP_DAEMON_HOST', '127.0.0.1'),
         'port' => env('MCP_DAEMON_PORT', 8006),
-        // DreamFactory base URL the daemons call back. When unset: APP_URL, then
-        // http://127.0.0.1 on the local web server's port.
+        // DreamFactory base URL the daemons call back. When unset: APP_URL while this server
+        // can connect to it, else http://127.0.0.1 on the local web server's port.
         'internal_base_url' => env('MCP_INTERNAL_BASE_URL'),
         // Seconds a PHP worker waits for the daemon to answer one proxied MCP call.
         'timeout' => (int) env('MCP_DAEMON_TIMEOUT', 300),
@@ -35,8 +39,8 @@ return [
         'url' => env('MCP_SYSTEM_DAEMON_URL', 'http://127.0.0.1:3700'),
         // DreamFactory base URL the daemon calls back. Leave unset when the daemon runs on
         // this host. For a sidecar container set an address it can reach (e.g. http://web).
-        // Falls back to daemon.internal_base_url, then APP_URL, then http://127.0.0.1 on the
-        // local web server's port.
+        // Falls back to daemon.internal_base_url, then APP_URL while this server can connect to
+        // it, then http://127.0.0.1 on the local web server's port.
         'base_url' => env('MCP_SYSTEM_DAEMON_BASE_URL'),
     ],
 
