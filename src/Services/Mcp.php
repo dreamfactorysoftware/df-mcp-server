@@ -107,19 +107,31 @@ class Mcp extends BaseRestService
         // handshake, so run the full initialize/initialized/call exchange
         // against the session-stateful daemon and return the final response.
         $startNs = hrtime(true);
-        $result = $this->daemonClient()->rpcStateless(
-            $this->name,
-            is_array($config) ? $config : [],
-            $baseUrl,
-            $dfSessionToken,
-            $availableServices,
-            $jsonRpc,
-        );
+        try {
+            $result = $this->daemonClient()->rpcStateless(
+                $this->name,
+                is_array($config) ? $config : [],
+                $baseUrl,
+                $dfSessionToken,
+                $availableServices,
+                $jsonRpc,
+                (int) $this->id,
+            );
+        } catch (\Throwable $e) {
+            try {
+                \DreamFactory\Core\McpServer\Utility\RequestLogger::log(
+                    $this->name, $request, null, $startNs, 0, 'error', $e->getMessage()
+                );
+            } catch (\Throwable $ignored) {
+                /* audit logging must never break the response */
+            }
+            throw $e;
+        }
 
         // First-party calls get the same audit row as OAuth clients — the
         // session-authed bridge must not be an invisible path in the ledger.
         try {
-            $status = is_array($result) && array_key_exists('error', $result) ? 'error' : 'success';
+            $status = self::rpcResultFailed($result) ? 'error' : 'success';
             $bytesOut = strlen((string) json_encode($result));
             \DreamFactory\Core\McpServer\Utility\RequestLogger::log(
                 $this->name, $request, null, $startNs, $bytesOut, $status
@@ -132,6 +144,22 @@ class Mcp extends BaseRestService
         // the array as the JSON body. Returning a Laravel Response here would
         // get double-wrapped into a raw HTTP dump.
         return $result;
+    }
+
+    /**
+     * A bridged JSON-RPC response failed when it is a JSON-RPC error or a tool
+     * result flagged isError (tool failures are not JSON-RPC errors).
+     */
+    public static function rpcResultFailed(mixed $result): bool
+    {
+        if (!is_array($result)) {
+            return false;
+        }
+        if (array_key_exists('error', $result)) {
+            return true;
+        }
+
+        return is_array($result['result'] ?? null) && ($result['result']['isError'] ?? false) === true;
     }
 
     /**

@@ -6,6 +6,7 @@ use DreamFactory\Core\Http\Controllers\Controller;
 use DreamFactory\Core\McpServer\Client\McpDaemonClient;
 use DreamFactory\Core\McpServer\Enums\McpServiceTypes;
 use DreamFactory\Core\McpServer\Support\DaemonTarget;
+use DreamFactory\Core\McpServer\Support\RequestStatistics;
 use DreamFactory\Core\McpServer\Support\SecretFieldManifest;
 use DreamFactory\Core\McpServer\Models\McpCustomTool;
 use DreamFactory\Core\McpServer\Models\McpOAuthAccessToken;
@@ -223,6 +224,7 @@ class McpStreamController extends Controller
             $client->withSecretFields(SecretFieldManifest::cached());
         }
         try {
+            RequestStatistics::reached();
             $response = $client->proxyRequest($request, $mcpService, $config, $baseUrl, $auth, $availableServices);
             // The daemon's savings ledger is internal — persist it, don't forward it to the MCP client.
             $ledger = json_decode((string) $response->headers->get('X-Mcp-Ledger'), true);

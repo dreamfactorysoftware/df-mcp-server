@@ -183,27 +183,29 @@ class McpStreamMiddleware
     }
 
     /**
-     * Resolve the service by name and stash its name, config and type on the
-     * request for the controllers. The service type (`mcp` vs `system_mcp`)
+     * Resolve the service by name and stash its name, config, type and id on
+     * the request for the controllers. The service type (`mcp` vs `system_mcp`)
      * decides which daemon the stream controller proxies to.
      */
     private function attachServiceAttributes(Request $request, string $mcpService): void
     {
-        [$serviceConfig, $serviceType] = $this->getServiceConfig($mcpService);
+        [$serviceConfig, $serviceType, $serviceId] = $this->getServiceConfig($mcpService);
         $request->attributes->set('mcp_service_name', $mcpService);
         $request->attributes->set('mcp_service_config', $serviceConfig);
         $request->attributes->set('mcp_service_type', $serviceType);
+        $request->attributes->set('mcp_service_id', $serviceId);
     }
 
     /**
      * Get service configuration (and type) from ServiceManager
      *
-     * @return array{0: ?array, 1: ?string} [config, type]
+     * @return array{0: ?array, 1: ?string, 2: ?int} [config, type, id]
      */
     private function getServiceConfig(string $mcpService): array
     {
         $config = null;
         $type = null;
+        $id = null;
         try {
             /** @var \DreamFactory\Core\Services\ServiceManager $serviceManager */
             $serviceManager = app('df.service');
@@ -216,6 +218,9 @@ class McpStreamMiddleware
             if (method_exists($service, 'getConfig')) {
                 $config = $service->getConfig();
             }
+            if (method_exists($service, 'getServiceId')) {
+                $id = (int) $service->getServiceId() ?: null;
+            }
         } catch (\Throwable $e) {
             Log::error('Failed to get service config', [
                 'mcpService' => $mcpService,
@@ -223,7 +228,7 @@ class McpStreamMiddleware
             ]);
         }
 
-        return [$config, $type];
+        return [$config, $type, $id];
     }
 
     /**

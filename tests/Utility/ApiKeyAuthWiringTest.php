@@ -262,9 +262,12 @@ class ApiKeyAuthWiringTest extends TestCase
 
         $this->assertStringContainsString('sessionToken?: string', $df);
         $this->assertStringContainsString('Either session token or API key is required', $df);
-        // Session-token header only when the credential exists.
+        // Session-token header only when the credential exists (shared header helper).
         $this->assertStringNotContainsString("'X-DreamFactory-Session-Token': auth.sessionToken,", $df);
-        $this->assertStringContainsString("if (auth.sessionToken) {", $df);
+        $this->assertStringContainsString('dfHeaders(auth, ', $df);
+        $headers = self::src('daemon/src/services/df-headers.ts');
+        $this->assertStringContainsString("if (auth.sessionToken) {", $headers);
+        $this->assertStringNotContainsString("'X-DreamFactory-Session-Token': auth.sessionToken,", $headers);
 
         $globalTools = self::src('daemon/src/services/global-tools.service.ts');
         $this->assertStringNotContainsString("'X-DreamFactory-Session-Token': auth.sessionToken,", $globalTools);

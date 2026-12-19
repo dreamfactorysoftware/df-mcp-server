@@ -6,6 +6,7 @@ namespace DreamFactory\Core\McpServer\Utility;
 
 use DreamFactory\Core\McpServer\Models\McpOAuthAccessToken;
 use DreamFactory\Core\McpServer\Models\McpRequestLog;
+use DreamFactory\Core\McpServer\Support\RequestStatistics;
 use DreamFactory\Core\Utility\Session;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -29,6 +30,10 @@ class RequestLogger
         ?string $errorMessage = null,
         ?array $ledger = null,
     ): void {
+        // Request statistics are noted for every MCP request, whether or not
+        // the audit row below is written.
+        self::noteStatistics($serviceName, $request, $status, $ledger);
+
         if (!config('mcp.audit_logging.enabled', true)) {
             return;
         }
@@ -64,6 +69,33 @@ class RequestLogger
         } catch (\Throwable $e) {
             // Audit logging must never break the MCP response path.
             Log::warning('Failed to log MCP request: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Method, tool, number of tool calls and outcome of this request for
+     * request statistics (no-op when df-core has none).
+     */
+    private static function noteStatistics(string $serviceName, Request $request, string $status, ?array $ledger): void
+    {
+        try {
+            [$method, $tool, $units] = RequestStatistics::describe((string) ($request->getContent() ?: ''));
+            $serviceId = $request->attributes->get('mcp_service_id');
+            if (!is_int($serviceId)) {
+                $serviceId = self::$serviceIdCache[$serviceName] ?? null;
+            }
+            $serviceType = $request->attributes->get('mcp_service_type');
+            RequestStatistics::mcp(
+                $serviceName,
+                $serviceId,
+                is_string($serviceType) ? $serviceType : '',
+                $method,
+                $tool,
+                RequestStatistics::outcome($status, $ledger),
+                $units,
+            );
+        } catch (\Throwable $e) {
+            // statistics never affect the response
         }
     }
 

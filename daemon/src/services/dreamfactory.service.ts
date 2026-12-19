@@ -1,4 +1,4 @@
-import { currentTraceId } from './trace.service.js';
+import { dfHeaders } from './df-headers.js';
 
 export type DFAuthConfig = {
   sessionToken?: string; // Optional for API-key-only auth
@@ -602,20 +602,7 @@ export class DreamFactoryService {
       params.forEach((value, key) => target.searchParams.set(key, value));
     }
 
-    const headers: Record<string, string> = {};
-
-    if (auth.sessionToken) {
-      headers['X-DreamFactory-Session-Token'] = auth.sessionToken;
-    }
-
-    if (auth.apiKey) {
-      headers['X-DreamFactory-API-Key'] = auth.apiKey;
-    }
-
-    const traceId = currentTraceId();
-    if (traceId) {
-      headers['X-DreamFactory-Trace-Id'] = traceId;
-    }
+    const headers: Record<string, string> = dfHeaders(auth, target);
 
     console.log(`[DreamFactoryService.requestRaw] ${method} ${target.toString()}`);
 
@@ -656,20 +643,8 @@ export class DreamFactoryService {
 
     const headers: Record<string, string> = {
       Accept: 'application/json',
+      ...dfHeaders(auth, target),
     };
-
-    if (auth.sessionToken) {
-      headers['X-DreamFactory-Session-Token'] = auth.sessionToken;
-    }
-
-    if (auth.apiKey) {
-      headers['X-DreamFactory-API-Key'] = auth.apiKey;
-    }
-
-    const traceId = currentTraceId();
-    if (traceId) {
-      headers['X-DreamFactory-Trace-Id'] = traceId;
-    }
 
     if (body) {
       headers['Content-Type'] = typeof body === 'string' ? 'text/plain' : 'application/json';

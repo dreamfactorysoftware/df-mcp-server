@@ -5,9 +5,9 @@ import { createRequire } from 'node:module';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { SessionService } from './services/session.service.js';
-import { runWithTrace } from './services/trace.service.js';
+import { runWithContext } from './services/trace.service.js';
 import { lazyStateFor } from './services/lazy.service.js';
-import { runWithResponse } from './services/ledger.js';
+import { countOutgoingErrors, runWithResponse } from './services/ledger.js';
 import { previewCatalog } from './services/catalog-preview.service.js';
 import { internalKeyGate, internalKeyStatus } from './services/internal-key.js';
 import { functionToolsEnabled } from './services/custom-tools.service.js';
@@ -60,9 +60,14 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // Carry the platform trace id (minted by DF PHP) through every async
-// continuation of this request so DF REST sub-calls can re-attach it.
+// continuation of this request so DF REST sub-calls can re-attach it, together
+// with the internal-call header and the DF base URL it may be sent back to.
 app.use((req, res, next) => {
-  runWithResponse(res, () => runWithTrace(req.header('x-dreamfactory-trace-id'), next));
+  runWithResponse(res, () => runWithContext({
+    traceId: req.header('x-dreamfactory-trace-id'),
+    hop: req.header('x-dreamfactory-hop'),
+    baseUrl: req.header('x-mcp-base-url'),
+  }, next));
 });
 
 // Every /mcp route (the MCP endpoint, catalog preview, cache clear) requires the
@@ -339,10 +344,10 @@ app.all('/mcp/:serviceName', async (req: Request, res: Response) => {
         lazy.clientHint = req.header('x-mcp-client-name');
         await lazy.prime();
       }
-      const statelessTransport = new StreamableHTTPServerTransport({
+      const statelessTransport = countOutgoingErrors(new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true
-      });
+      }));
 
       res.on('close', () => {
         void Promise.resolve(statelessTransport.close()).catch(() => undefined);
@@ -390,6 +395,7 @@ app.all('/mcp/:serviceName', async (req: Request, res: Response) => {
       // intentionally no-op — idle reaper owns cleanup
     };
 
+    countOutgoingErrors(transport);
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   } catch (error) {
