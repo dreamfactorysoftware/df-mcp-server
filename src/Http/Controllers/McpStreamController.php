@@ -177,28 +177,14 @@ class McpStreamController extends Controller
             $this->extractFunctionSecrets($config['custom_tools']);
         }
 
-        // Determine scheme - prioritize X-Forwarded-Proto for proxies
-        $scheme = $request->header('X-Forwarded-Proto');
-        if (empty($scheme)) {
-            $scheme = $request->getScheme();
-        }
-
-        // Force HTTPS if conditions are met
-        $host = $request->getHttpHost();
-        if ($scheme === 'https' || $request->secure() || str_starts_with($request->fullUrl(), 'https://')) {
-            $scheme = 'https';
-        } else {
-            $scheme = 'http';
-        }
-
         // Pick the daemon by service type: `system_mcp` -> df-system-mcp-server,
         // everything else -> the bundled data daemon.
         $serviceType = $request->attributes->get('mcp_service_type');
         $target = DaemonTarget::forServiceType(is_string($serviceType) ? $serviceType : null);
 
-        // The daemon's callback base: the target's configured base URL when set (e.g. Docker,
-        // where the external host or port differs from internal), else this request's origin.
-        $baseUrl = DaemonTarget::apiBaseUrl($target, $scheme . '://' . $host);
+        // The daemon's callback base: the target's configured internal base URL when set,
+        // else APP_URL, else the local web server's loopback address.
+        $baseUrl = DaemonTarget::apiBaseUrl($target);
 
         if (!$target['enabled']) {
             try { RequestLogger::log($mcpService, $request, $token, $startNs, 0, 'error', $target['label'] . ' disabled'); } catch (\Throwable $ignored) { /* never break the response */ }

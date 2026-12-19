@@ -200,10 +200,10 @@ final class McpHealth
         $details = ['internal_base_url' => $base ?: null];
         $remote = self::remoteDaemons($daemons);
         if (!$base && $remote) {
-            return self::check('internal_base_url', 'warn', 'MCP_INTERNAL_BASE_URL is not set but ' . implode(' and ', $remote) . ' runs on another host. The daemon calls DreamFactory back at the address of the incoming request, which must be reachable from the daemon host; set MCP_INTERNAL_BASE_URL (e.g. http://web) if it is not.', $details);
+            return self::check('internal_base_url', 'warn', 'MCP_INTERNAL_BASE_URL is not set but ' . implode(' and ', $remote) . ' runs on another host. The daemon calls DreamFactory back at APP_URL, which must be reachable from the daemon host; set MCP_INTERNAL_BASE_URL (e.g. http://web) if it is not.', $details);
         }
 
-        return self::check('internal_base_url', 'ok', $base ? "Daemons call DreamFactory back at {$base}." : 'Not set; daemons call DreamFactory back at the request origin (fine on a single host).', $details);
+        return self::check('internal_base_url', 'ok', $base ? "Daemons call DreamFactory back at {$base}." : 'Not set; daemons call DreamFactory back at APP_URL, or at http://127.0.0.1 on this server\'s port when APP_URL is not set (fine on a single host).', $details);
     }
 
     private static function internalKeyCheck(array $mcpConfig, array $daemons): array

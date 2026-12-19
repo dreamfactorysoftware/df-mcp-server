@@ -92,7 +92,7 @@ class Mcp extends BaseRestService
         // auto-mounts DB/file services.
         $availableServices = $this->resolveAvailableServices();
 
-        $baseUrl = DaemonTarget::apiBaseUrl($target, $request->getSchemeAndHttpHost());
+        $baseUrl = DaemonTarget::apiBaseUrl($target);
 
         $jsonRpc = json_decode((string) $request->getContent(), true);
         if (!is_array($jsonRpc)) {

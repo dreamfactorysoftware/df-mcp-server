@@ -88,7 +88,7 @@ class DaemonTargetTest extends TestCase
 
     public function testBaseUrlPrecedence(): void
     {
-        // Nothing configured: both daemons call back on the request's own origin.
+        // Nothing configured: no base_url (callers fall back to APP_URL, then loopback).
         $config = $this->mcpConfig();
         $this->assertNull(DaemonTarget::forServiceType('system_mcp', $config)['base_url']);
         $this->assertNull(DaemonTarget::forServiceType('mcp', $config)['base_url']);
@@ -104,16 +104,56 @@ class DaemonTargetTest extends TestCase
         $this->assertSame('http://127.0.0.1', DaemonTarget::forServiceType('mcp', $config)['base_url']);
     }
 
-    public function testApiBaseUrl(): void
+    public function testInternalBaseUrlPrefersConfiguredBase(): void
     {
         $this->assertSame(
-            'https://df.example.com/api/v2',
-            DaemonTarget::apiBaseUrl(['base_url' => null], 'https://df.example.com/')
+            'http://web',
+            DaemonTarget::internalBaseUrl(['base_url' => 'http://web'], 'https://df.example.com', '8080')
+        );
+    }
+
+    public function testInternalBaseUrlFallsBackToAppUrl(): void
+    {
+        $this->assertSame(
+            'https://df.example.com',
+            DaemonTarget::internalBaseUrl(['base_url' => null], 'https://df.example.com/', '443')
         );
         $this->assertSame(
-            'http://web/api/v2',
-            DaemonTarget::apiBaseUrl(['base_url' => 'http://web'], 'https://localhost')
+            'http://localhost',
+            DaemonTarget::internalBaseUrl([], 'http://localhost', null)
         );
+    }
+
+    public function testInternalBaseUrlFallsBackToLoopback(): void
+    {
+        foreach ([null, '', '   ', 'not a url', 'ftp://df.example.com', '/relative'] as $appUrl) {
+            $this->assertSame(
+                'http://127.0.0.1:8080',
+                DaemonTarget::internalBaseUrl(['base_url' => null], $appUrl, '8080'),
+                var_export($appUrl, true)
+            );
+        }
+        $this->assertSame('http://127.0.0.1', DaemonTarget::internalBaseUrl([], null, 80));
+        $this->assertSame('http://127.0.0.1', DaemonTarget::internalBaseUrl([], null, null));
+        $this->assertSame('http://127.0.0.1', DaemonTarget::internalBaseUrl([], null, 'x'));
+        $this->assertSame('http://127.0.0.1', DaemonTarget::internalBaseUrl([], null, 70000));
+    }
+
+    public function testApiBaseUrlIgnoresTheIncomingHost(): void
+    {
+        $saved = $_SERVER;
+        try {
+            $_SERVER['HTTP_HOST'] = 'example.invalid';
+            $_SERVER['SERVER_NAME'] = 'example.invalid';
+            $_SERVER['SERVER_PORT'] = '8080';
+            $base = DaemonTarget::apiBaseUrl(['base_url' => null]);
+            $this->assertStringNotContainsString('example.invalid', $base);
+            $this->assertStringEndsWith('/api/v2', $base);
+
+            $this->assertSame('http://web/api/v2', DaemonTarget::apiBaseUrl(['base_url' => 'http://web']));
+        } finally {
+            $_SERVER = $saved;
+        }
     }
 
     public function testEnumHelpers(): void

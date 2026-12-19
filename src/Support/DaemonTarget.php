@@ -66,15 +66,58 @@ final class DaemonTarget
     }
 
     /**
-     * DreamFactory API base the daemon calls back (sent as X-Mcp-Base-Url): the
-     * configured base URL for this target when set, else the incoming request's
-     * origin — which only works when the daemon can reach DreamFactory there.
+     * DreamFactory API base the daemon calls back (sent as X-Mcp-Base-Url).
+     *
+     * The address is decided by the server, never by the incoming request:
+     * the configured base URL for this target when set (MCP_SYSTEM_DAEMON_BASE_URL
+     * or MCP_INTERNAL_BASE_URL), else APP_URL, else the loopback address of the
+     * local web server (http://127.0.0.1 on the port this request arrived on).
      */
-    public static function apiBaseUrl(array $target, string $requestOrigin): string
+    public static function apiBaseUrl(array $target): string
     {
-        $base = !empty($target['base_url']) ? $target['base_url'] : rtrim($requestOrigin, '/');
+        $appUrl = null;
+        if (function_exists('config')) {
+            try {
+                $appUrl = config('app.url');
+            } catch (\Throwable $e) {
+                $appUrl = null;
+            }
+        }
 
-        return $base . '/api/v2';
+        return self::internalBaseUrl($target, is_string($appUrl) ? $appUrl : null, $_SERVER['SERVER_PORT'] ?? null)
+            . '/api/v2';
+    }
+
+    /**
+     * Base URL (no trailing slash) DreamFactory is called back on: the target's
+     * configured base URL, else $appUrl, else http://127.0.0.1[:$serverPort].
+     */
+    public static function internalBaseUrl(array $target, ?string $appUrl, int|string|null $serverPort): string
+    {
+        foreach ([$target['base_url'] ?? null, $appUrl] as $candidate) {
+            if (is_string($candidate) && self::isHttpUrl($candidate)) {
+                return rtrim(trim($candidate), '/');
+            }
+        }
+
+        return self::loopbackBaseUrl($serverPort);
+    }
+
+    /** http://127.0.0.1 on the given port of the local web server (no port suffix for 80 or unknown). */
+    public static function loopbackBaseUrl(int|string|null $serverPort): string
+    {
+        $port = is_numeric($serverPort) ? (int) $serverPort : 0;
+
+        return ($port > 0 && $port <= 65535 && $port !== 80) ? 'http://127.0.0.1:' . $port : 'http://127.0.0.1';
+    }
+
+    private static function isHttpUrl(string $url): bool
+    {
+        $parts = parse_url(trim($url));
+
+        return is_array($parts)
+            && !empty($parts['host'])
+            && in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true);
     }
 
     private static function toBool(mixed $value): bool
