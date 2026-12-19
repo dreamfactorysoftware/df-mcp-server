@@ -159,6 +159,30 @@ class RequestStatisticsContextTest extends TestCase
         $this->assertSame('error', $mcp['outcome']);
     }
 
+    public function testStatisticsStatusDoesNotChangeTheAuditStatus(): void
+    {
+        $request = $this->mcpRequest('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_tables"}}');
+
+        RequestLogger::log('agent_mcp', $request, null, hrtime(true), 10, 'success', statisticsStatus: 'error');
+        $this->assertSame('error', StatContext::snapshot()['mcp']['outcome']);
+
+        StatContext::reset();
+        RequestLogger::log('agent_mcp', $request, null, hrtime(true), 10, 'success');
+        $this->assertSame('ok', StatContext::snapshot()['mcp']['outcome']);
+    }
+
+    public function testNoteOnlyWritesNoAuditRow(): void
+    {
+        config(['mcp.audit_logging.enabled' => true]);
+        $db = \Illuminate\Database\Capsule\Manager::connection();
+        $db->enableQueryLog();
+
+        RequestLogger::noteOnly('agent_mcp', $this->mcpRequest('{"jsonrpc":"2.0","id":1,"method":"initialize"}'), 'error');
+
+        $this->assertSame('error', StatContext::snapshot()['mcp']['outcome']);
+        $this->assertSame([], $db->getQueryLog());
+    }
+
     public function testDeniedRequest(): void
     {
         RequestLogger::log('agent_mcp', $this->mcpRequest(''), null, hrtime(true), 0, 'denied', 'no grant');
@@ -202,6 +226,11 @@ class RequestStatisticsContextTest extends TestCase
     public function testToolNamesAreCheckedAgainstTheServiceTools(): void
     {
         RequestStatistics::registerToolResolver();
+        $this->assertSame('~unknown', Names::tool(5, 'weather_lookup'), 'no statistics connection: no lookups');
+        Names::reset();
+        RequestStatistics::registerToolResolver();
+        $db = \Illuminate\Database\Capsule\Manager::connection();
+        Names::useConnection($db);
 
         $this->assertSame('orders_db_get_table_data', Names::tool(5, 'orders_db_get_table_data'));
         $this->assertSame('get_table_data', Names::tool(5, 'get_table_data'), 'merged tool style');
@@ -212,6 +241,7 @@ class RequestStatisticsContextTest extends TestCase
         $this->assertSame('~unknown', Names::tool(6, 'get_table_data'), 'data tools are not system tools');
         $this->assertSame('~unknown', Names::tool(6, 'not_for_system'));
         $this->assertSame('~unknown', Names::tool(99, 'get_tables'), 'unknown service');
-        $this->assertContains('call_tool', ToolNames::forService(5));
+        $this->assertContains('call_tool', ToolNames::forService(5, $db));
+        $this->assertSame([], ToolNames::forService(5));
     }
 }

@@ -76,8 +76,19 @@ class RequestStatisticsTest extends TestCase
         $this->assertFalse(Mcp::rpcResultFailed(null));
 
         $bridge = self::src('src/Services/Mcp.php');
-        $this->assertStringContainsString('$status = self::rpcResultFailed($result) ? \'error\' : \'success\';', $bridge);
+        $this->assertStringContainsString('statisticsStatus: self::rpcResultFailed($result) ? \'error\' : $status,', $bridge);
         $this->assertStringContainsString('(int) $this->id,', $bridge, 'the bridge binds its service id into the header');
+    }
+
+    public function testBridgeAuditRowsAreWrittenAsBefore(): void
+    {
+        $bridge = self::src('src/Services/Mcp.php');
+        // the audit status counts only JSON-RPC errors, and a call that throws writes no audit row
+        $this->assertStringContainsString(
+            '$status = is_array($result) && array_key_exists(\'error\', $result) ? \'error\' : \'success\';', $bridge);
+        $catch = substr($bridge, strpos($bridge, '} catch (\Throwable $e) {'), 300);
+        $this->assertStringNotContainsString('RequestLogger::log(', $catch);
+        $this->assertStringContainsString('RequestLogger::noteOnly(', $catch);
     }
 
     public function testLoggerNotesStatisticsBeforeEveryEarlyReturn(): void

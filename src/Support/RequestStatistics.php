@@ -86,7 +86,11 @@ final class RequestStatistics
     {
         try {
             if (class_exists(Names::class) && method_exists(Names::class, 'registerToolResolver')) {
-                Names::registerToolResolver(static fn (int $serviceId): array => ToolNames::forService($serviceId));
+                // lookups go through the statistics connection df-core passes in (none: names stay unknown)
+                Names::registerToolResolver(static fn (int $serviceId, $c = null): array => ToolNames::forService(
+                    $serviceId,
+                    $c instanceof \Illuminate\Database\ConnectionInterface ? $c : null
+                ));
             }
         } catch (\Throwable $e) {
         }

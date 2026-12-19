@@ -29,10 +29,12 @@ class RequestLogger
         string $status,
         ?string $errorMessage = null,
         ?array $ledger = null,
+        ?string $statisticsStatus = null,
     ): void {
         // Request statistics are noted for every MCP request, whether or not
-        // the audit row below is written.
-        self::noteStatistics($serviceName, $request, $status, $ledger);
+        // the audit row below is written ($statisticsStatus, when given, is
+        // used for statistics only).
+        self::noteStatistics($serviceName, $request, $statisticsStatus ?? $status, $ledger);
 
         if (!config('mcp.audit_logging.enabled', true)) {
             return;
@@ -70,6 +72,12 @@ class RequestLogger
             // Audit logging must never break the MCP response path.
             Log::warning('Failed to log MCP request: ' . $e->getMessage());
         }
+    }
+
+    /** Notes this request for request statistics only (no audit row). Never throws. */
+    public static function noteOnly(string $serviceName, Request $request, string $status, ?array $ledger = null): void
+    {
+        self::noteStatistics($serviceName, $request, $status, $ledger);
     }
 
     /**

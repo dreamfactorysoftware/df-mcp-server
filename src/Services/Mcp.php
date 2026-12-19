@@ -118,23 +118,20 @@ class Mcp extends BaseRestService
                 (int) $this->id,
             );
         } catch (\Throwable $e) {
-            try {
-                \DreamFactory\Core\McpServer\Utility\RequestLogger::log(
-                    $this->name, $request, null, $startNs, 0, 'error', $e->getMessage()
-                );
-            } catch (\Throwable $ignored) {
-                /* audit logging must never break the response */
-            }
+            // no audit row (as before); request statistics note the failed call
+            \DreamFactory\Core\McpServer\Utility\RequestLogger::noteOnly($this->name, $request, 'error');
             throw $e;
         }
 
         // First-party calls get the same audit row as OAuth clients — the
         // session-authed bridge must not be an invisible path in the ledger.
         try {
-            $status = self::rpcResultFailed($result) ? 'error' : 'success';
+            $status = is_array($result) && array_key_exists('error', $result) ? 'error' : 'success';
             $bytesOut = strlen((string) json_encode($result));
+            // request statistics also count tool results flagged isError as failed; the audit status is unchanged
             \DreamFactory\Core\McpServer\Utility\RequestLogger::log(
-                $this->name, $request, null, $startNs, $bytesOut, $status
+                $this->name, $request, null, $startNs, $bytesOut, $status,
+                statisticsStatus: self::rpcResultFailed($result) ? 'error' : $status,
             );
         } catch (\Throwable $ignored) {
             /* audit logging must never break the response */
@@ -147,8 +144,9 @@ class Mcp extends BaseRestService
     }
 
     /**
-     * A bridged JSON-RPC response failed when it is a JSON-RPC error or a tool
-     * result flagged isError (tool failures are not JSON-RPC errors).
+     * For request statistics, a bridged JSON-RPC response failed when it is a
+     * JSON-RPC error or a tool result flagged isError (tool failures are not
+     * JSON-RPC errors). The audit row keeps its own status.
      */
     public static function rpcResultFailed(mixed $result): bool
     {

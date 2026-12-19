@@ -3,8 +3,7 @@
 namespace DreamFactory\Core\McpServer\Support;
 
 use DreamFactory\Core\McpServer\Enums\McpServiceTypes;
-use DreamFactory\Core\McpServer\Models\McpCustomTool;
-use DreamFactory\Core\Models\Service;
+use Illuminate\Database\ConnectionInterface;
 
 /**
  * Tool names an MCP service can answer to, for request statistics: a recorded
@@ -51,23 +50,28 @@ final class ToolNames
 
     /**
      * Every tool name the MCP service with this id can define: built-in names (bare and prefixed with each
-     * service's name, as the daemon prefixes them) and the service's custom tools. Empty for an unknown id.
+     * service's name, as the daemon prefixes them) and the service's custom tools. Read through $c, the request
+     * statistics connection (with its time limits); empty without one, or for an unknown id.
      *
      * @return string[]
      */
-    public static function forService(int $serviceId): array
+    public static function forService(int $serviceId, ?ConnectionInterface $c = null): array
     {
-        $service = Service::whereId($serviceId)->first(['id', 'name', 'type']);
+        if ($c === null) {
+            return [];
+        }
+        $service = $c->table('service')->where('id', $serviceId)->first(['id', 'name', 'type']);
         if (!$service) {
             return [];
         }
-        if (McpServiceTypes::isSystem($service->type)) {
+        if (McpServiceTypes::isSystem((string) $service->type)) {
             return self::SYSTEM_TOOLS;
         }
 
-        $custom = McpCustomTool::where('service_id', $serviceId)->pluck('name')->all();
+        $custom = $c->table('mcp_custom_tools')
+            ->where('service_id', $serviceId)->whereNull('deleted_at')->pluck('name')->all();
 
-        return self::dataTools(Service::pluck('name')->all(), $custom);
+        return self::dataTools($c->table('service')->pluck('name')->all(), $custom);
     }
 
     /**
