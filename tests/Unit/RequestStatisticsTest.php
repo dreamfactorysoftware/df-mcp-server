@@ -86,9 +86,15 @@ class RequestStatisticsTest extends TestCase
         // the audit status counts only JSON-RPC errors, and a call that throws writes no audit row
         $this->assertStringContainsString(
             '$status = is_array($result) && array_key_exists(\'error\', $result) ? \'error\' : \'success\';', $bridge);
-        $catch = substr($bridge, strpos($bridge, '} catch (\Throwable $e) {'), 300);
+        $start = strpos($bridge, '} catch (\Throwable $e) {');
+        $catch = substr($bridge, $start, strpos($bridge, 'throw $e;', $start) + 9 - $start);
         $this->assertStringNotContainsString('RequestLogger::log(', $catch);
         $this->assertStringContainsString('RequestLogger::noteOnly(', $catch);
+        // the note has its own catch, so the call's own error is what the caller gets
+        $this->assertMatchesRegularExpression(
+            '/try \{\s*\\\\[A-Za-z\\\\]*RequestLogger::noteOnly\([^;]*;\s*\} catch \(\\\\Throwable \$ignored\) \{\s*\}\s*throw \$e;/',
+            $catch
+        );
     }
 
     public function testLoggerNotesStatisticsBeforeEveryEarlyReturn(): void

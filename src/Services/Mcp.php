@@ -118,8 +118,11 @@ class Mcp extends BaseRestService
                 (int) $this->id,
             );
         } catch (\Throwable $e) {
-            // no audit row (as before); request statistics note the failed call
-            \DreamFactory\Core\McpServer\Utility\RequestLogger::noteOnly($this->name, $request, 'error');
+            // no audit row (as before); request statistics note the failed call, and the error is thrown as it is
+            try {
+                \DreamFactory\Core\McpServer\Utility\RequestLogger::noteOnly((string) $this->name, $request, 'error');
+            } catch (\Throwable $ignored) {
+            }
             throw $e;
         }
 
