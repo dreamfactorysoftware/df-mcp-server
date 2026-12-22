@@ -148,7 +148,7 @@ test('tools/call: camelCase alias works, unknown key is an error, ledger counts 
   assert.deepEqual(res.ledger(), { arg_aliases: 1, arg_errors: 0 });
   const res2 = fakeRes();
   await runWithResponse(res2 as any, () => client.callTool({ name: 'add_numbers', arguments: { first_value: 1, b: 2, nope: 1 } }));
-  assert.deepEqual(res2.ledger(), { arg_aliases: 1, arg_errors: 1 });
+  assert.deepEqual(res2.ledger(), { arg_aliases: 1, arg_errors: 1, tool_errors: 1 });
 });
 
 test('merged mode: service label and casing are accepted; lazy call_tool shares the normaliser', async () => {

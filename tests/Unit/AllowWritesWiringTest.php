@@ -82,7 +82,7 @@ class AllowWritesWiringTest extends TestCase
         $tools = self::src('daemon/src/services/tools.service.ts');
         $this->assertStringContainsString('allowWrites ? BASE_TOOLS : BASE_TOOLS.filter(t => !WRITE_VERBS.has(t.name))', $tools);
         // The filtered list feeds BOTH the merged and the prefixed registration paths.
-        $this->assertStringContainsString('registerMergedDatabaseTools(server, sessionManager, dbConfigs, disabledTools, tools)', $tools);
+        $this->assertStringContainsString('registerMergedDatabaseTools(server, sessionManager, dbConfigs, disabledTools, tools', $tools);
         $this->assertStringContainsString('for (const tool of tools) {', $tools);
 
         $files = self::src('daemon/src/services/file-api.tools.ts');

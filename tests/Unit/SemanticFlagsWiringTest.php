@@ -80,5 +80,7 @@ class SemanticFlagsWiringTest extends TestCase
         foreach (self::ALL_FLAGS as $flag) {
             $this->assertStringContainsString("isOn(data.{$flag})", $utils, "{$flag}: read from the config envelope");
         }
+        // Switching the catalog off takes the named tools away too.
+        $this->assertStringContainsString('parsed.semanticTools = parsed.semanticCatalog && isOn(data.semantic_tools);', $utils);
     }
 }

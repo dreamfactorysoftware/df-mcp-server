@@ -5,6 +5,7 @@ import { SessionService } from './session.service.js';
 import { isFacadeTool, lazyStateFor } from './lazy.service.js';
 import { annotationsFor } from './args.js';
 import { sanitizeApiName } from './tool-utils.js';
+import { runnablesFrom, semanticToolNames } from './semantic-tools.service.js';
 import { baseTools } from './tools.service.js';
 const LAZY_MODES = ['auto', 'on', 'off'];
 // Every database verb any opt-in can register (get_semantics under semantic_catalog).
@@ -21,7 +22,13 @@ export async function previewCatalog(input) {
     const apiConfigs = Array.isArray(input._mcpAvailableServices)
         ? parseAvailableServicesList(input._mcpAvailableServices, 'http://preview.invalid/api/v2') ?? []
         : [];
-    const server = createServer(serviceName, apiConfigs, new SessionService(), config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites, { semanticCatalog: config.semanticCatalog, compactResults: config.compactResults });
+    const blocks = (input._mcpSemantics && typeof input._mcpSemantics === 'object' ? input._mcpSemantics : {});
+    const semanticRunnables = config.semanticTools
+        ? apiConfigs.filter(c => c.category === 'database').flatMap(c => runnablesFrom(c.name, blocks[c.name]))
+        : [];
+    const semanticNames = semanticToolNames(semanticRunnables, apiConfigs, config.toolStyle);
+    const semantic = new Map(semanticRunnables.map((r, i) => [semanticNames[i], r.service]));
+    const server = createServer(serviceName, apiConfigs, new SessionService(), config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites, { semanticRunnables, semanticCatalog: config.semanticCatalog, compactResults: config.compactResults });
     const client = new Client({
         name: typeof input.clientName === 'string' && input.clientName !== '' ? input.clientName : 'df-admin-preview',
         version: '0'
@@ -39,7 +46,7 @@ export async function previewCatalog(input) {
             : { tools: advertised, bytes: JSON.stringify({ tools: advertised }).length };
         const custom = new Map((config.customTools ?? []).map(t => [t.name, t]));
         return {
-            tools: catalog.tools.map(t => classify(t, apiConfigs, custom)),
+            tools: catalog.tools.map(t => classify(t, apiConfigs, custom, semantic)),
             count: catalog.tools.length,
             bytes: catalog.bytes,
             lazy: decision,
@@ -52,7 +59,7 @@ export async function previewCatalog(input) {
     }
 }
 const readOnly = (t, verb) => t.annotations?.readOnlyHint ?? annotationsFor(verb ?? t.name).readOnlyHint === true;
-function classify(t, apiConfigs, custom) {
+function classify(t, apiConfigs, custom, semantic) {
     const base = { name: t.name, title: t.title, description: t.description };
     if (isFacadeTool(t.name)) {
         return { ...base, category: 'facade', write: t.name === 'call_tool' };
@@ -60,6 +67,9 @@ function classify(t, apiConfigs, custom) {
     const c = custom.get(t.name);
     if (c) {
         return { ...base, category: 'custom', write: c.http_method ? c.http_method !== 'GET' : !readOnly(t) };
+    }
+    if (semantic.has(t.name)) {
+        return { ...base, category: 'database', write: false, service: semantic.get(t.name) };
     }
     // Longest prefix first so `sales_eu_get_tables` binds to sales_eu, not sales.
     const prefixed = apiConfigs

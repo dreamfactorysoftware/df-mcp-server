@@ -95,5 +95,5 @@ test('each flag alone changes only its own surface', async () => {
   const cdm = compact.tools.find(t => t.name === 'hr_get_data_model')!;
   assert.deepEqual(Object.keys((cdm.inputSchema as any).properties).sort(), ['detail', 'refresh', 'samples', 'tables']);
   assert.match(cdm.description!, /^\[hr\] BEST FIRST CALL/);
-  assert.match(compact.tools.find(t => t.name === 'hr_get_table_data')!.description!, /50 rows unless limit/);
+  assert.match(compact.tools.find(t => t.name === 'hr_get_table_data')!.description!, /Returns 50 rows \(with meta\.next/);
 });

@@ -1,5 +1,5 @@
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { ledgerBump } from './ledger.js';
+import { ledgerBump, ledgerSet } from './ledger.js';
 /** tableName / TableName / table-name / TABLE_NAME -> table_name */
 export const snake = (key) => key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase();
 function levenshtein(a, b) {
@@ -127,16 +127,24 @@ export function installArgNormalizer(server) {
     server.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         const name = request.params.name;
         const spec = specs.get(server)?.get(name);
+        // A failed tool call is still HTTP 200; tell the request log about it.
+        const run = async (req) => {
+            const result = await sdk(req, extra);
+            if (result?.isError)
+                ledgerSet({ tool_errors: 1 });
+            return result;
+        };
         if (!spec)
-            return sdk(request, extra);
+            return run(request);
         const { args, aliases, errors } = normalizeArgs(spec, request.params.arguments);
         ledgerBump({ arg_aliases: aliases.length, arg_errors: errors.length });
         if (errors.length) {
+            ledgerSet({ tool_errors: 1 });
             console.log(`[args] ${name} rejected: ${errors.join('; ')}`);
             return argError(name, errors);
         }
         if (aliases.length)
             console.log(`[args] ${name} aliases: ${aliases.join(', ')}`);
-        return sdk({ ...request, params: { ...request.params, arguments: args } }, extra);
+        return run({ ...request, params: { ...request.params, arguments: args } });
     });
 }

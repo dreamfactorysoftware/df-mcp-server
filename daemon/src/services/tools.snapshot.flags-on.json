@@ -331,7 +331,7 @@
     {
       "name": "ordersdb_get_table_data",
       "title": "ordersdb: Get Table Data",
-      "description": "[ordersdb] Read rows from one table with filter/order/limit/offset. Returns 50 rows unless limit is set (max 1000); meta.next tells you when there are more. count_only=true returns just the count. For SUM/COUNT/AVG/MIN/MAX/GROUP BY use aggregate_data — this tool cannot aggregate.",
+      "description": "[ordersdb] Read rows from one table with filter/order/limit/offset. Returns 50 rows (with meta.next when there are more) unless limit is set (max 1000); with your own limit, set include_count=true to get meta.next. count_only=true returns just the count. For SUM/COUNT/AVG/MIN/MAX/GROUP BY use aggregate_data — this tool cannot aggregate.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1049,7 +1049,7 @@
     {
       "name": "crm_get_table_data",
       "title": "crm: Get Table Data",
-      "description": "[crm] Read rows from one table with filter/order/limit/offset. Returns 50 rows unless limit is set (max 1000); meta.next tells you when there are more. count_only=true returns just the count. For SUM/COUNT/AVG/MIN/MAX/GROUP BY use aggregate_data — this tool cannot aggregate.",
+      "description": "[crm] Read rows from one table with filter/order/limit/offset. Returns 50 rows (with meta.next when there are more) unless limit is set (max 1000); with your own limit, set include_count=true to get meta.next. count_only=true returns just the count. For SUM/COUNT/AVG/MIN/MAX/GROUP BY use aggregate_data — this tool cannot aggregate.",
       "inputSchema": {
         "type": "object",
         "properties": {

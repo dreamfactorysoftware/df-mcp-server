@@ -229,8 +229,10 @@ class McpStreamController extends Controller
             $response->headers->remove('X-Mcp-Ledger');
             try {
                 $bytesOut = self::responseBytes($response);
-                $status = $response->getStatusCode() >= 400 ? 'error' : 'success';
-                RequestLogger::log($mcpService, $request, $token, $startNs, $bytesOut, $status, null, is_array($ledger) ? $ledger : null);
+                // A tool call that fails is still HTTP 200; the daemon flags it in the ledger.
+                $toolError = is_array($ledger) && !empty($ledger['tool_errors']);
+                $status = $toolError || $response->getStatusCode() >= 400 ? 'error' : 'success';
+                RequestLogger::log($mcpService, $request, $token, $startNs, $bytesOut, $status, $toolError ? 'Tool returned an error result' : null, is_array($ledger) ? $ledger : null);
             } catch (\Throwable $ignored) {
                 /* audit logging must never break the response */
             }
