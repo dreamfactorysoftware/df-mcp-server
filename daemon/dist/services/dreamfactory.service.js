@@ -1,4 +1,4 @@
-import { currentTraceId } from './trace.service.js';
+import { dfHeaders } from './df-headers.js';
 import { collectRewrites, MASKING_REWRITES_HEADER, rewrittenColumns } from './masking-note.js';
 /**
  * Default timeout (in ms) for all HTTP requests to the DreamFactory API.
@@ -506,17 +506,7 @@ export class DreamFactoryService {
         if (params) {
             params.forEach((value, key) => target.searchParams.set(key, value));
         }
-        const headers = {};
-        if (auth.sessionToken) {
-            headers['X-DreamFactory-Session-Token'] = auth.sessionToken;
-        }
-        if (auth.apiKey) {
-            headers['X-DreamFactory-API-Key'] = auth.apiKey;
-        }
-        const traceId = currentTraceId();
-        if (traceId) {
-            headers['X-DreamFactory-Trace-Id'] = traceId;
-        }
+        const headers = dfHeaders(auth, target);
         console.log(`[DreamFactoryService.requestRaw] ${method} ${target.toString()}`);
         const response = await fetch(target, {
             method,
@@ -542,17 +532,8 @@ export class DreamFactoryService {
         }
         const headers = {
             Accept: 'application/json',
+            ...dfHeaders(auth, target),
         };
-        if (auth.sessionToken) {
-            headers['X-DreamFactory-Session-Token'] = auth.sessionToken;
-        }
-        if (auth.apiKey) {
-            headers['X-DreamFactory-API-Key'] = auth.apiKey;
-        }
-        const traceId = currentTraceId();
-        if (traceId) {
-            headers['X-DreamFactory-Trace-Id'] = traceId;
-        }
         if (body) {
             headers['Content-Type'] = typeof body === 'string' ? 'text/plain' : 'application/json';
         }

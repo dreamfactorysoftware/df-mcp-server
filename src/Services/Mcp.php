@@ -107,14 +107,24 @@ class Mcp extends BaseRestService
         // handshake, so run the full initialize/initialized/call exchange
         // against the session-stateful daemon and return the final response.
         $startNs = hrtime(true);
-        $result = $this->daemonClient()->rpcStateless(
-            $this->name,
-            is_array($config) ? $config : [],
-            $baseUrl,
-            $dfSessionToken,
-            $availableServices,
-            $jsonRpc,
-        );
+        try {
+            $result = $this->daemonClient()->rpcStateless(
+                $this->name,
+                is_array($config) ? $config : [],
+                $baseUrl,
+                $dfSessionToken,
+                $availableServices,
+                $jsonRpc,
+                (int) $this->id,
+            );
+        } catch (\Throwable $e) {
+            // no audit row (as before); request statistics note the failed call, and the error is thrown as it is
+            try {
+                \DreamFactory\Core\McpServer\Utility\RequestLogger::noteOnly((string) $this->name, $request, 'error');
+            } catch (\Throwable $ignored) {
+            }
+            throw $e;
+        }
 
         // First-party calls get the same audit row as OAuth clients — the
         // session-authed bridge must not be an invisible path in the ledger.
@@ -123,9 +133,11 @@ class Mcp extends BaseRestService
             $toolError = !empty($result['result']['isError']);
             $status = $toolError || array_key_exists('error', $result) ? 'error' : 'success';
             $bytesOut = strlen((string) json_encode($result));
+            // request statistics count JSON-RPC errors and tool results flagged isError as failed, as the audit status does
             \DreamFactory\Core\McpServer\Utility\RequestLogger::log(
                 $this->name, $request, null, $startNs, $bytesOut, $status,
-                $toolError ? 'Tool returned an error result' : null
+                $toolError ? 'Tool returned an error result' : null,
+                statisticsStatus: self::rpcResultFailed($result) ? 'error' : $status,
             );
         } catch (\Throwable $ignored) {
             /* audit logging must never break the response */
@@ -135,6 +147,23 @@ class Mcp extends BaseRestService
         // the array as the JSON body. Returning a Laravel Response here would
         // get double-wrapped into a raw HTTP dump.
         return $result;
+    }
+
+    /**
+     * For request statistics, a bridged JSON-RPC response failed when it is a
+     * JSON-RPC error or a tool result flagged isError (tool failures are not
+     * JSON-RPC errors). The audit row keeps its own status.
+     */
+    public static function rpcResultFailed(mixed $result): bool
+    {
+        if (!is_array($result)) {
+            return false;
+        }
+        if (array_key_exists('error', $result)) {
+            return true;
+        }
+
+        return is_array($result['result'] ?? null) && ($result['result']['isError'] ?? false) === true;
     }
 
     /**

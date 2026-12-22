@@ -2,6 +2,7 @@ import * as z from 'zod/v4';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { SessionService } from './session.service.js';
 import type { DFAuthConfig } from './dreamfactory.service.js';
+import { dfHeaders } from './df-headers.js';
 import { createToolRegistrar, respond, respondError, getAuth } from './tool-utils.js';
 
 /**
@@ -24,13 +25,8 @@ async function dfFetch(
 ): Promise<unknown> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    ...dfHeaders(auth, url),
   };
-  if (auth.sessionToken) {
-    headers['X-DreamFactory-Session-Token'] = auth.sessionToken;
-  }
-  if (auth.apiKey) {
-    headers['X-DreamFactory-API-Key'] = auth.apiKey;
-  }
   if (body) {
     headers['Content-Type'] = 'application/json';
   }

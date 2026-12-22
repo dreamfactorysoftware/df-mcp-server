@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use DreamFactory\Core\McpServer\Support\FunctionTools;
 use DreamFactory\Core\McpServer\Support\InternalKey;
+use DreamFactory\Core\McpServer\Support\RequestStatistics;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -80,6 +81,11 @@ class McpDaemonClient
             ];
             $headers += self::internalKeyHeader();
             $headers += self::clientNameHeader($authResult);
+            // Request statistics: the daemon returns X-DreamFactory-Hop on its
+            // callbacks to $baseUrl, so they are recorded as internal calls of
+            // this MCP request. Added only when the server trusts $baseUrl.
+            $mcpServiceId = $request->attributes->get('mcp_service_id');
+            $headers += RequestStatistics::hopHeaders('mcp', $baseUrl, is_int($mcpServiceId) ? $mcpServiceId : 0);
 
             // Session token when present (OAuth, or API key + layered session
             // token). Absent for API-key-only auth — the daemon's DF REST
@@ -255,6 +261,7 @@ class McpDaemonClient
      * if a hot tool loop ever makes the two extra round-trips matter.
      *
      * @param array $jsonRpc The caller's JSON-RPC request (method/params/id).
+     * @param int $mcpServiceId Id of the MCP service, bound into the internal-call header
      * @return array Decoded JSON-RPC response object from the daemon.
      */
     public function rpcStateless(
@@ -263,7 +270,8 @@ class McpDaemonClient
         string $baseUrl,
         string $dfSessionToken,
         array $availableServices,
-        array $jsonRpc
+        array $jsonRpc,
+        int $mcpServiceId = 0
     ): array {
         $client = new \GuzzleHttp\Client(['timeout' => $this->timeout]);
         $url = $this->daemonUrl . "/mcp/{$mcpService}";
@@ -275,6 +283,10 @@ class McpDaemonClient
             'Accept'                       => 'application/json, text/event-stream',
         ];
         $headers += self::internalKeyHeader();
+        $headers[\DreamFactory\Core\Utility\TraceId::HEADER] = \DreamFactory\Core\Utility\TraceId::get();
+        // Request statistics: keep the origin of the internal call that reached
+        // this bridge (e.g. an AI chat turn), else label the callbacks as MCP.
+        $headers += RequestStatistics::hopHeaders(RequestStatistics::currentOrigin() ?? 'mcp', $baseUrl, $mcpServiceId);
         $headers['X-Mcp-Client-Name'] = 'df-ai-chat';
         if ($appId = ($config['app_id'] ?? null)) {
             if ($apiKey = \DreamFactory\Core\Models\App::getApiKeyByAppId($appId)) {

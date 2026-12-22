@@ -80,6 +80,10 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
         }
 
         $this->registerServiceSyncListeners();
+
+        // Request statistics keep a tools/call tool name only when the MCP
+        // service defines that tool (no-op without df-core statistics).
+        \DreamFactory\Core\McpServer\Support\RequestStatistics::registerToolResolver();
     }
 
     /**

@@ -1,4 +1,5 @@
 import * as z from 'zod/v4';
+import { dfHeaders } from './df-headers.js';
 import { createToolRegistrar, respond, respondError, getAuth } from './tool-utils.js';
 /**
  * Agent Access Negotiation (AAN) global tools. Unlike the per-database tools,
@@ -13,13 +14,8 @@ const REQUEST_TIMEOUT_MS = 30_000;
 async function dfFetch(method, url, auth, body) {
     const headers = {
         Accept: 'application/json',
+        ...dfHeaders(auth, url),
     };
-    if (auth.sessionToken) {
-        headers['X-DreamFactory-Session-Token'] = auth.sessionToken;
-    }
-    if (auth.apiKey) {
-        headers['X-DreamFactory-API-Key'] = auth.apiKey;
-    }
     if (body) {
         headers['Content-Type'] = 'application/json';
     }
