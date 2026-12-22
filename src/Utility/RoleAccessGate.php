@@ -53,7 +53,28 @@ final class RoleAccessGate
     public static function denialMessage(string $mcpServiceName): string
     {
         $role = Session::getRoleId();
-        $who = $role ? "role #{$role}" : 'this identity';
+        // Signed-in user with no role for the app in use (df-core explains which app and where to
+        // assign one).
+        $missingAppRole = (!$role && method_exists(Session::class, 'getMissingAppRoleMessage'))
+            ? Session::getMissingAppRoleMessage()
+            : null;
+
+        return self::composeRefusal($mcpServiceName, $role, $missingAppRole);
+    }
+
+    /**
+     * Pure: no Laravel, no I/O. Safe to unit-test.
+     *
+     * @param int|null    $roleId         Role of the refused identity, if any
+     * @param string|null $missingAppRole Why a signed-in user has no role for the app in use
+     */
+    public static function composeRefusal(string $mcpServiceName, $roleId, ?string $missingAppRole = null): string
+    {
+        if (!$roleId && $missingAppRole) {
+            return "Forbidden: no access to MCP service '{$mcpServiceName}'. {$missingAppRole} "
+                . 'The role also needs access to this MCP service.';
+        }
+        $who = $roleId ? "role #{$roleId}" : 'this identity';
 
         return "Forbidden: {$who} has no access to MCP service '{$mcpServiceName}'. "
             . 'An administrator must grant the role access to this service before it can connect.';
