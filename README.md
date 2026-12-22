@@ -106,7 +106,7 @@ It never throws and never takes longer than a few seconds (each daemon probe tim
 | `daemon.system_mcp` | Same for `MCP_SYSTEM_DAEMON_URL` (`df-system-mcp-server`; it also reports `tools`). | `MCP_SYSTEM_DAEMON_ENABLED=false` | as above |
 | `app_url` | `APP_URL` host and port vs where the request came from (trailing slash, case and default ports ignored). When the request carries `X-Forwarded-Proto` / `X-Forwarded-Host` those are used, so a TLS-terminating proxy (nginx, ALB) does not trip it; `details` holds both `request_origin` (as PHP saw it) and `forwarded_origin`. | unset, or a different host/port: OAuth redirects will loop | – |
 | `app_url_scheme` | Only present when host and port match but the scheme differs (`APP_URL` is `https`, PHP saw `http`). Always `ok`: this is the normal shape of TLS terminated at a proxy without trusted-proxy config, and OAuth uses `APP_URL` regardless. The message says what to check if clients still loop. | – | – |
-| `internal_base_url` | `MCP_INTERNAL_BASE_URL`. | unset while an enabled daemon runs on a non-loopback host (it calls DreamFactory back at the request origin, which must be reachable from there) | – |
+| `internal_base_url` | `MCP_INTERNAL_BASE_URL`. | unset while an enabled daemon runs on a non-loopback host (it calls DreamFactory back at APP_URL, which must be reachable from there) | – |
 | `internal_key` | The shared secret sent as `X-Mcp-Internal-Key`: `MCP_INTERNAL_KEY`, or the key DreamFactory generated in `storage/framework/mcp_internal_key` (counts as configured). `details.source` is `env`, `file` or `null`. | generated key while an enabled daemon runs on another host (it cannot read the file unless it is shared) | no key at all: `MCP_INTERNAL_KEY` unset and the file cannot be written. The data daemon rejects every call. |
 | `function_tools` | Whether the data daemon runs function custom tools (`MCP_ALLOW_FUNCTION_TOOLS`, from its `/health`) and how many enabled function tools are configured. `details`: `enabled`, `configured`. | function tools are configured but the daemon has them off, so clients never see them | – |
 | `node` | `node --version` on the web host (2s timeout; `ok` with `details.skipped` when the web server may not shell out). | not found and the daemons are configured on another host | not found while the data daemon is expected on this host and is down (it cannot start) |
@@ -154,7 +154,7 @@ In merged tool style the `service` argument also accepts a service's admin label
 
 Every tool carries [MCP tool annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-annotations), derived from the verb: `get_*`, `list_*`, `search*`, `describe_*`, `aggregate_*`, `find_*` and `discover_*` are `readOnlyHint: true`; `delete_*` and `update_*` are `destructiveHint: true`; `create_*` is non-destructive and non-idempotent; stored procedure/function calls, `request_access` and the lazy facade's `call_tool` leave the effect unknown. Generated tools are `openWorldHint: false`; custom tools are open-world and take `readOnlyHint` from their HTTP method. Clients such as VS Code use these to auto-approve reads.
 
-Each `tools/call` row in `mcp_request_log` also records `arg_aliases` (keys accepted through an alias) and `arg_errors` (unknown keys rejected), in every lazy mode, so argument problems can be tracked per tool.
+Each `tools/call` row in `mcp_request_log` also records `arg_aliases` (keys accepted through an alias) and `arg_errors` (unknown keys rejected), in every lazy mode, so argument problems can be tracked per tool. A call whose result has `isError: true` is recorded with status `error`, although the HTTP status is 200.
 
 ### Configuration
 
@@ -215,7 +215,7 @@ GET /_internal/ai/mcp-catalog?service=<name|id>&app_id=<id>         # preview as
     [&client=<initialize.clientInfo.name>] [&lazy_mode=auto|on|off]  # optional what-if overrides
 ```
 
-It requires an admin session token (`X-DreamFactory-Session-Token`) and works only for data-plane `mcp` services. No MCP session is opened, no tool runs, and no `mcp_request_log` row is written. The daemon computes the list through its real registration path (`POST /mcp/catalog/preview`, internal-key gated) from the same service config and role-scoped Exposed Services catalog the proxy would send for that role.
+It requires an admin session token (`X-DreamFactory-Session-Token`) and works only for data-plane `mcp` services. No MCP session is opened, no tool runs, and no `mcp_request_log` row is written. The daemon computes the list through its real registration path (`POST /mcp/catalog/preview`, internal-key gated) from the same service config and role-scoped Exposed Services catalog the proxy would send for that role. With `semantic_catalog` and `semantic_tools` both on, the list includes the named metric and query tools for the approved definitions that role can see (category `database`, with their `service`).
 
 The response carries the catalog and the role's per-backend verbs, so the UI can flag tools that are advertised but denied at call time:
 
@@ -311,14 +311,14 @@ host; it can also run as a separate container. Custom tools are not supported on
 | --- | --- | --- |
 | `MCP_SYSTEM_DAEMON_ENABLED` | `true` | Gate the `system_mcp` type. When false, requests get a 503 naming this variable. |
 | `MCP_SYSTEM_DAEMON_URL` | `http://127.0.0.1:3700` | Base URL of `df-system-mcp-server`. Keep the default for the daemon on this host; for a sidecar container use its service URL, e.g. `http://df-system-mcp:3700`. |
-| `MCP_SYSTEM_DAEMON_BASE_URL` | *(unset)* | DreamFactory URL the system daemon calls back (sent as `X-Mcp-Base-Url`). Leave unset when the daemon runs on this host. For a sidecar set an address it can reach, e.g. `http://web`. Falls back to `MCP_INTERNAL_BASE_URL`, then to the incoming request's origin. |
+| `MCP_SYSTEM_DAEMON_BASE_URL` | *(unset)* | DreamFactory URL the system daemon calls back (sent as `X-Mcp-Base-Url`). Leave unset when the daemon runs on this host. For a sidecar set an address it can reach, e.g. `http://web`. Falls back to `MCP_INTERNAL_BASE_URL`, then `APP_URL` while this server can connect to it (a one-second test, reused for five minutes), then `http://127.0.0.1` on the local web server's port. |
 | `MCP_INTERNAL_KEY` | *(unset)* | Shared secret DreamFactory sends as `X-Mcp-Internal-Key` to **both** daemons. When unset, DreamFactory generates one into `storage/framework/mcp_internal_key` (0600) and the data daemon reads that file. Set it explicitly, with the same value on the daemons, when a daemon cannot read that file (sidecar, another host). The data daemon always requires the key; the system daemon requires it when this is set on its side. |
 | `MCP_INTERNAL_KEY_FILE` | `storage/framework/mcp_internal_key` | Where the generated key lives. Set it on both sides if you move it. Never under `storage/app`: that is the stock `files` service root and is downloadable over the REST API. |
-| `MCP_ALLOW_FUNCTION_TOOLS` | `false` | **Data daemon environment.** Function custom tools run admin-authored JavaScript inside the daemon (`new Function`). They are registered and run only when this is `true`; otherwise they are left out and the server instructions tell the client why. |
+| `MCP_ALLOW_FUNCTION_TOOLS` | `false` | **Data daemon environment.** Function custom tools run admin-authored JavaScript inside the daemon (`new Function`). They are registered and run only when this is `true`; otherwise they are left out and the server instructions tell the client why. With `DF_SCRIPTING_DISABLE=all` (or `true`, `1`, `yes`, `on`) in the DreamFactory environment, function tools are not sent to the daemon whatever this is set to, enabled function tools are refused when an MCP service is saved (503; save them with `enabled` set to `false`), and the `function_tools` health check says so. |
 | `DF_APP_ROOT` | *(auto)* | Data daemon: DreamFactory's root, used to find `storage/framework/mcp_internal_key`. `start-daemon.sh` and the daemon walk up to the directory holding `artisan`; set this when that fails. |
-| `MCP_INTERNAL_BASE_URL` | *(unset)* | Already used by the data daemon; also used here as the URL the system daemon calls back into DreamFactory with (e.g. `http://web`). |
+| `MCP_INTERNAL_BASE_URL` | *(unset)* | URL DreamFactory tells both daemons to call it back at (e.g. `http://web`). `MCP_SYSTEM_DAEMON_BASE_URL` overrides it for the system daemon. When unset, the incoming request's origin is used. |
 
-Run `php artisan config:clear` after changing any of these.
+Set the variables DreamFactory itself reads (all except `MCP_ALLOW_FUNCTION_TOOLS` and `DF_APP_ROOT`, which belong in the data daemon's environment) in its `.env` file. PHP-FPM clears the process environment by default, so a value passed only to the container, for example in `docker-compose.yml`, does not reach it. Run `php artisan config:clear` after changing any of these.
 
 ### Running `df-system-mcp-server`
 
@@ -405,6 +405,11 @@ with `S256` (`plain` is refused). A public client's refresh token is rotated on 
 service's `oauth_client_secret` is only for clients an administrator configures by hand (for
 example, clients that cannot register dynamically); such a client may skip PKCE but must send the
 secret, and a wrong secret is always refused.
+
+The system database keeps a SHA-256 digest of each access token, refresh token and authorization
+code, and the DreamFactory session token behind a grant encrypted with the application key
+(`APP_KEY`). `php artisan migrate` converts grants made by earlier versions, so connected clients
+keep working. Changing `APP_KEY` ends existing grants; their clients connect again.
 
 First-party callers with a DreamFactory session token can skip OAuth:
 

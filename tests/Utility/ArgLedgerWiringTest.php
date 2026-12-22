@@ -49,6 +49,20 @@ class ArgLedgerWiringTest extends TestCase
         $this->assertStringContainsString("hasColumn('mcp_request_log', 'arg_errors')", $src, 'migration must be idempotent');
     }
 
+    public function testFailedToolCallsAreLoggedAsErrors(): void
+    {
+        $args = file_get_contents(__DIR__ . '/../../daemon/src/services/args.ts');
+        $proxy = file_get_contents(__DIR__ . '/../../src/Http/Controllers/McpStreamController.php');
+        $this->assertStringContainsString('if (result?.isError) ledgerSet({ tool_errors: 1 });', $args);
+        $this->assertStringContainsString("!empty(\$ledger['tool_errors'])", $proxy);
+        $this->assertStringContainsString("\$status = \$toolError || \$response->getStatusCode() >= 400 ? 'error' : 'success';", $proxy);
+
+        // The session-token bridge reads the flag from the result itself.
+        $bridge = file_get_contents(__DIR__ . '/../../src/Services/Mcp.php');
+        $this->assertStringContainsString("\$toolError = !empty(\$result['result']['isError']);", $bridge);
+        $this->assertStringContainsString("\$status = \$toolError || array_key_exists('error', \$result) ? 'error' : 'success';", $bridge);
+    }
+
     public function testDaemonSendsArgCountersInEveryMode(): void
     {
         $args = file_get_contents(__DIR__ . '/../../daemon/src/services/args.ts');

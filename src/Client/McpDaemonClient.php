@@ -5,6 +5,7 @@ namespace DreamFactory\Core\McpServer\Client;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use DreamFactory\Core\McpServer\Support\FunctionTools;
 use DreamFactory\Core\McpServer\Support\InternalKey;
 use DreamFactory\Core\McpServer\Support\RequestStatistics;
 use Illuminate\Support\Facades\Log;
@@ -46,7 +47,7 @@ class McpDaemonClient
     {
         $envelope = (object) [
             '_mcpPayload' => $payload,
-            '_mcpConfig' => $config,
+            '_mcpConfig' => FunctionTools::withAvailableTools($config),
             '_mcpAvailableServices' => $availableServices ?: [],
         ];
         if ($this->secretFields) {
@@ -391,6 +392,7 @@ class McpDaemonClient
      *
      * @param array<string, mixed> $config
      * @param array<int, array<string, mixed>> $availableServices
+     * @param array<string, mixed> $semantics approved catalog per database service, as the role sees it (semantic_catalog and semantic_tools)
      * @return array<string, mixed> the daemon's preview, or ['error' => string, 'status' => int]
      */
     public function catalogPreview(
@@ -398,16 +400,20 @@ class McpDaemonClient
         array $config,
         array $availableServices,
         string $clientName,
-        ?string $lazyMode = null
+        ?string $lazyMode = null,
+        array $semantics = []
     ): array {
         $body = [
             'serviceName'           => $mcpService,
-            '_mcpConfig'            => $config ?: (object) [],
+            '_mcpConfig'            => FunctionTools::withAvailableTools($config) ?: (object) [],
             '_mcpAvailableServices' => array_values($availableServices),
             'clientName'            => $clientName,
         ];
         if ($lazyMode !== null) {
             $body['lazyMode'] = $lazyMode;
+        }
+        if ($semantics !== []) {
+            $body['_mcpSemantics'] = $semantics;
         }
 
         try {

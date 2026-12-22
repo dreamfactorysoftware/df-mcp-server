@@ -179,17 +179,36 @@ class DcrPublicClientPkceTest extends TestCase
             'df_session_token' => 'jwt',
             'user_email' => 'admin@example.com',
         ]);
-        $firstRefresh = $token->refresh_token;
-        $firstAccess = $token->access_token;
+        $firstRefresh = $token->plainRefreshToken;
+        $firstAccess = $token->plainAccessToken;
 
         $token->refresh();
-        $this->assertSame($firstRefresh, $token->refresh_token, 'confidential refresh keeps the refresh token');
-        $this->assertNotSame($firstAccess, $token->access_token);
+        $this->assertSame($firstRefresh, $token->plainRefreshToken, 'confidential refresh keeps the refresh token');
+        $this->assertNotSame($firstAccess, $token->plainAccessToken);
+        $this->assertNotNull(McpOAuthAccessToken::findValidRefreshToken($firstRefresh));
 
         $token->refresh(true);
-        $this->assertNotSame($firstRefresh, $token->refresh_token, 'public refresh rotates the refresh token');
+        $this->assertNotSame($firstRefresh, $token->plainRefreshToken, 'public refresh rotates the refresh token');
         $this->assertNull(McpOAuthAccessToken::findValidRefreshToken($firstRefresh), 'the old refresh token is dead');
-        $this->assertNotNull(McpOAuthAccessToken::findValidRefreshToken($token->refresh_token));
+        $this->assertNotNull(McpOAuthAccessToken::findValidRefreshToken($token->plainRefreshToken));
+
+        // Refreshing within the second the token was issued leaves expires_at
+        // unchanged; it must be written all the same (some MySQL configurations
+        // reset the column in an UPDATE that omits it).
+        $written = [];
+        McpOAuthAccessToken::setEventDispatcher(new \Illuminate\Events\Dispatcher());
+        McpOAuthAccessToken::updating(function (McpOAuthAccessToken $t) use (&$written) {
+            $written = array_keys($t->getDirty());
+        });
+        try {
+            \Carbon\Carbon::setTestNow($token->expires_at->copy()->subHours(McpOAuthAccessToken::ACCESS_TOKEN_LIFETIME_HOURS));
+            $token->refresh();
+        } finally {
+            \Carbon\Carbon::setTestNow();
+            McpOAuthAccessToken::unsetEventDispatcher();
+        }
+        $this->assertContains('expires_at', $written);
+        $this->assertTrue($token->fresh()->expires_at->isFuture());
     }
 
     // ---- helpers ------------------------------------------------------------
@@ -203,6 +222,7 @@ class DcrPublicClientPkceTest extends TestCase
 
         $container->instance('db', $capsule->getDatabaseManager());
         $container->instance('db.schema', $capsule->getConnection()->getSchemaBuilder());
+        $container->instance('encrypter', new \Illuminate\Encryption\Encrypter(random_bytes(32), 'AES-256-CBC'));
         \Illuminate\Support\Facades\Facade::clearResolvedInstances();
         \Illuminate\Support\Facades\Facade::setFacadeApplication($container);
         $this->container = $container;

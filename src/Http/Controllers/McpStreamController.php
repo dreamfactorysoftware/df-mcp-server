@@ -6,6 +6,7 @@ use DreamFactory\Core\Http\Controllers\Controller;
 use DreamFactory\Core\McpServer\Client\McpDaemonClient;
 use DreamFactory\Core\McpServer\Enums\McpServiceTypes;
 use DreamFactory\Core\McpServer\Support\DaemonTarget;
+use DreamFactory\Core\McpServer\Support\FunctionTools;
 use DreamFactory\Core\McpServer\Support\RequestStatistics;
 use DreamFactory\Core\McpServer\Support\SecretFieldManifest;
 use DreamFactory\Core\McpServer\Models\McpCustomTool;
@@ -154,6 +155,10 @@ class McpStreamController extends Controller
         // Resolve lookup placeholders in custom tool configs (headers, URLs, parameters).
         // Must run AFTER setSessionData() so the user's lookup maps are populated.
         // Function bodies are excluded — they receive secrets via the secrets object below.
+        // Function tools are left out while all scripting is disabled for this instance.
+        if (is_array($config)) {
+            $config = FunctionTools::withAvailableTools($config);
+        }
         if (!empty($config['custom_tools']) && is_array($config['custom_tools'])) {
             $functionBodies = [];
             foreach ($config['custom_tools'] as $i => $tool) {
@@ -178,28 +183,14 @@ class McpStreamController extends Controller
             $this->extractFunctionSecrets($config['custom_tools']);
         }
 
-        // Determine scheme - prioritize X-Forwarded-Proto for proxies
-        $scheme = $request->header('X-Forwarded-Proto');
-        if (empty($scheme)) {
-            $scheme = $request->getScheme();
-        }
-
-        // Force HTTPS if conditions are met
-        $host = $request->getHttpHost();
-        if ($scheme === 'https' || $request->secure() || str_starts_with($request->fullUrl(), 'https://')) {
-            $scheme = 'https';
-        } else {
-            $scheme = 'http';
-        }
-
         // Pick the daemon by service type: `system_mcp` -> df-system-mcp-server,
         // everything else -> the bundled data daemon.
         $serviceType = $request->attributes->get('mcp_service_type');
         $target = DaemonTarget::forServiceType(is_string($serviceType) ? $serviceType : null);
 
-        // The daemon's callback base: the target's configured base URL when set (e.g. Docker,
-        // where the external host or port differs from internal), else this request's origin.
-        $baseUrl = DaemonTarget::apiBaseUrl($target, $scheme . '://' . $host);
+        // The daemon's callback base: the target's configured internal base URL when set,
+        // else APP_URL, else the local web server's loopback address.
+        $baseUrl = DaemonTarget::apiBaseUrl($target);
 
         if (!$target['enabled']) {
             try { RequestLogger::log($mcpService, $request, $token, $startNs, 0, 'error', $target['label'] . ' disabled'); } catch (\Throwable $ignored) { /* never break the response */ }
@@ -231,8 +222,10 @@ class McpStreamController extends Controller
             $response->headers->remove('X-Mcp-Ledger');
             try {
                 $bytesOut = self::responseBytes($response);
-                $status = $response->getStatusCode() >= 400 ? 'error' : 'success';
-                RequestLogger::log($mcpService, $request, $token, $startNs, $bytesOut, $status, null, is_array($ledger) ? $ledger : null);
+                // A tool call that fails is still HTTP 200; the daemon flags it in the ledger.
+                $toolError = is_array($ledger) && !empty($ledger['tool_errors']);
+                $status = $toolError || $response->getStatusCode() >= 400 ? 'error' : 'success';
+                RequestLogger::log($mcpService, $request, $token, $startNs, $bytesOut, $status, $toolError ? 'Tool returned an error result' : null, is_array($ledger) ? $ledger : null);
             } catch (\Throwable $ignored) {
                 /* audit logging must never break the response */
             }

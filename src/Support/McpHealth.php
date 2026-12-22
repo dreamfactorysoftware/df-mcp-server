@@ -30,11 +30,13 @@ final class McpHealth
      * @param string|null     $forwardedOrigin origin from X-Forwarded-Proto/-Host (see forwardedOrigin()),
      *                                       null when the request carried neither header
      * @param int|null        $functionTools enabled function custom tools configured; null when unknown
+     * @param bool            $allScriptingDisabled DF_SCRIPTING_DISABLE turns off all scripting; function tools
+     *                                       are then left out of what the daemon receives
      *
      * $mcpConfig['daemon'] may also carry internal_key_resolved (bool: a key, from
      * MCP_INTERNAL_KEY or the generated file, is being sent) and internal_key_file.
      */
-    public static function report(array $mcpConfig, ?string $appUrl, string $requestOrigin, callable $probe, callable $nodeVersion, ?string $forwardedOrigin = null, ?int $functionTools = null): array
+    public static function report(array $mcpConfig, ?string $appUrl, string $requestOrigin, callable $probe, callable $nodeVersion, ?string $forwardedOrigin = null, ?int $functionTools = null, bool $allScriptingDisabled = false): array
     {
         $daemons = [
             self::probeDaemon(DaemonTarget::forServiceType(McpServiceTypes::DATA, $mcpConfig), $probe),
@@ -50,7 +52,7 @@ final class McpHealth
         $checks[] = self::internalKeyCheck($mcpConfig, $daemons);
         $checks[] = self::nodeCheck($nodeVersion, $daemons[0]);
         $checks[] = self::statelessCheck($daemons[0]);
-        $checks[] = self::functionToolsCheck($daemons[0], $functionTools);
+        $checks[] = self::functionToolsCheck($daemons[0], $functionTools, $allScriptingDisabled);
 
         return [
             'status'  => self::worst(array_column($checks, 'status')),
@@ -200,10 +202,10 @@ final class McpHealth
         $details = ['internal_base_url' => $base ?: null];
         $remote = self::remoteDaemons($daemons);
         if (!$base && $remote) {
-            return self::check('internal_base_url', 'warn', 'MCP_INTERNAL_BASE_URL is not set but ' . implode(' and ', $remote) . ' runs on another host. The daemon calls DreamFactory back at the address of the incoming request, which must be reachable from the daemon host; set MCP_INTERNAL_BASE_URL (e.g. http://web) if it is not.', $details);
+            return self::check('internal_base_url', 'warn', 'MCP_INTERNAL_BASE_URL is not set but ' . implode(' and ', $remote) . ' runs on another host. The daemon calls DreamFactory back at APP_URL, which must be reachable from the daemon host; set MCP_INTERNAL_BASE_URL (e.g. http://web) if it is not.', $details);
         }
 
-        return self::check('internal_base_url', 'ok', $base ? "Daemons call DreamFactory back at {$base}." : 'Not set; daemons call DreamFactory back at the request origin (fine on a single host).', $details);
+        return self::check('internal_base_url', 'ok', $base ? "Daemons call DreamFactory back at {$base}." : 'Not set; daemons call DreamFactory back at APP_URL while this server can connect to it, else at http://127.0.0.1 on this server\'s port (fine on a single host).', $details);
     }
 
     private static function internalKeyCheck(array $mcpConfig, array $daemons): array
@@ -237,11 +239,17 @@ final class McpHealth
             : "Daemon calls carry X-Mcp-Internal-Key, generated at {$file}. The daemon reads the same file; its user must be able to read storage/framework.", $details);
     }
 
-    /** Function custom tools run only when the data daemon has MCP_ALLOW_FUNCTION_TOOLS=true. */
-    private static function functionToolsCheck(array $dataDaemon, ?int $functionTools): array
+    /**
+     * Function custom tools run only when the data daemon has MCP_ALLOW_FUNCTION_TOOLS=true, and are not sent to it
+     * while all scripting is disabled for this instance.
+     */
+    private static function functionToolsCheck(array $dataDaemon, ?int $functionTools, bool $allScriptingDisabled = false): array
     {
         $enabled = $dataDaemon['function_tools'];
         $details = ['enabled' => $enabled, 'configured' => $functionTools];
+        if ($allScriptingDisabled) {
+            return self::check('function_tools', 'ok', 'Function tools are not available while all scripting is disabled for this instance (DF_SCRIPTING_DISABLE).', ['enabled' => false, 'configured' => $functionTools]);
+        }
         if ($enabled === null) {
             return self::check('function_tools', 'ok', 'Unknown whether the data daemon runs function tools (not reachable, or a version that does not report it).', $details);
         }

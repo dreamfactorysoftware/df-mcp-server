@@ -5,7 +5,7 @@ import { registerGlobalTools } from '../services/global-tools.service.js';
 import { createLazyState, installLazyFacade, LAZY_INSTRUCTIONS } from '../services/lazy.service.js';
 import { installArgNormalizer } from '../services/args.js';
 import { DreamFactoryService } from '../services/dreamfactory.service.js';
-import { registerSemanticTools } from '../services/semantic-tools.service.js';
+import { namedRunWith, registerSemanticTools } from '../services/semantic-tools.service.js';
 import { installCompactResults } from '../services/tool-utils.js';
 import packageJson from '../../package.json' with { type: 'json' };
 export function getSessionId(req) {
@@ -205,8 +205,9 @@ export function parseMcpConfig(mcpConfigData) {
         console.log('Writes disabled (allow_writes=false): write verbs will not be registered');
     }
     // Opt-ins, default off: with all three off the daemon behaves exactly as 1.4.1.
-    parsed.semanticTools = isOn(data.semantic_tools);
     parsed.semanticCatalog = isOn(data.semantic_catalog);
+    // Named tools are part of the catalog: switching the catalog off takes them away too.
+    parsed.semanticTools = parsed.semanticCatalog && isOn(data.semantic_tools);
     parsed.compactResults = isOn(data.compact_results);
     if (Array.isArray(data.disabled_tools) && data.disabled_tools.length > 0) {
         parsed.disabledTools = new Set(data.disabled_tools);
@@ -381,14 +382,16 @@ export function createServer(serviceName, apiConfigs, sessionManager, disabledTo
     const lazy = lazyMode !== 'off' ? createLazyState(server, serviceName, lazyMode) : undefined;
     // Agent identity/access tools — always available, not service-prefixed.
     registerGlobalTools(server, sessionManager, disabledTools);
-    registerDreamFactoryTools(server, sessionManager, apiConfigs, disabledTools, toolStyle, allowWrites, { semanticCatalog, compactResults });
+    // Filled by registerSemanticTools below; get_semantics / get_data_model read it when called.
+    const namedTools = new Map();
+    registerDreamFactoryTools(server, sessionManager, apiConfigs, disabledTools, toolStyle, allowWrites, { semanticCatalog, compactResults }, namedRunWith(namedTools));
     if (customTools && customTools.length > 0) {
         registerCustomTools(server, customTools, sessionManager, disabledTools);
     }
     // Endpoint opt-in (semantic_tools): approved metrics and verified queries as
     // named tools. Registered after every other tool so a name already taken
     // (built-in, custom or function tool) keeps it and the semantic tool is skipped.
-    registerSemanticTools(server, sessionManager, apiConfigs, semanticRunnables, toolStyle, disabledTools, { compactResults });
+    registerSemanticTools(server, sessionManager, apiConfigs, semanticRunnables, toolStyle, disabledTools, { compactResults, namedTools });
     if (lazy) {
         installLazyFacade(server, lazy);
     }

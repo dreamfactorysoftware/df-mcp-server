@@ -39,6 +39,15 @@ class DaemonRoutingWiringTest extends TestCase
         $this->assertStringNotContainsString("config('mcp.daemon.enabled'", $s);
     }
 
+    public function testDaemonCallbackBaseIsDecidedByTheServer(): void
+    {
+        foreach (['src/Http/Controllers/McpStreamController.php', 'src/Services/Mcp.php'] as $rel) {
+            $s = $this->src($rel);
+            $this->assertStringContainsString('DaemonTarget::apiBaseUrl($target);', $s, $rel);
+            $this->assertDoesNotMatchRegularExpression('/apiBaseUrl\([^)]*(getHttpHost|getSchemeAndHttpHost|\$host)/', $s, $rel);
+        }
+    }
+
     public function testRpcBridgeUsesDaemonClientHookAndEnabledGate(): void
     {
         $s = $this->src('src/Services/Mcp.php');

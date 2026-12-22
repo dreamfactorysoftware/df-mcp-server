@@ -8,6 +8,7 @@ use DreamFactory\Core\Http\Controllers\Controller;
 use DreamFactory\Core\McpServer\Client\McpDaemonClient;
 use DreamFactory\Core\McpServer\Models\McpCustomTool;
 use DreamFactory\Core\McpServer\Support\McpHealth;
+use DreamFactory\Core\Utility\ScriptingSetting;
 use DreamFactory\Core\Utility\Session;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -43,7 +44,8 @@ class InternalMcpHealthController extends Controller
             // while APP_URL is https://; the forwarded headers say what the
             // client used. Read raw (not via Symfony's trusted-proxy logic) on purpose.
             McpHealth::forwardedOrigin($request->headers->get('X-Forwarded-Proto'), $request->headers->get('X-Forwarded-Host'), $origin),
-            self::functionToolCount()
+            self::functionToolCount(),
+            ScriptingSetting::allDisabled()
         );
 
         return response()->json($report);

@@ -92,7 +92,7 @@ class Mcp extends BaseRestService
         // auto-mounts DB/file services.
         $availableServices = $this->resolveAvailableServices();
 
-        $baseUrl = DaemonTarget::apiBaseUrl($target, $request->getSchemeAndHttpHost());
+        $baseUrl = DaemonTarget::apiBaseUrl($target);
 
         $jsonRpc = json_decode((string) $request->getContent(), true);
         if (!is_array($jsonRpc)) {
@@ -129,11 +129,14 @@ class Mcp extends BaseRestService
         // First-party calls get the same audit row as OAuth clients — the
         // session-authed bridge must not be an invisible path in the ledger.
         try {
-            $status = is_array($result) && array_key_exists('error', $result) ? 'error' : 'success';
+            // A tool call that fails comes back as a result with isError set.
+            $toolError = !empty($result['result']['isError']);
+            $status = $toolError || array_key_exists('error', $result) ? 'error' : 'success';
             $bytesOut = strlen((string) json_encode($result));
-            // request statistics also count tool results flagged isError as failed; the audit status is unchanged
+            // request statistics count JSON-RPC errors and tool results flagged isError as failed, as the audit status does
             \DreamFactory\Core\McpServer\Utility\RequestLogger::log(
                 $this->name, $request, null, $startNs, $bytesOut, $status,
+                $toolError ? 'Tool returned an error result' : null,
                 statisticsStatus: self::rpcResultFailed($result) ? 'error' : $status,
             );
         } catch (\Throwable $ignored) {

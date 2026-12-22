@@ -4,6 +4,7 @@ namespace DreamFactory\Core\McpServer\Models;
 
 use DreamFactory\Core\Enums\ServiceTypeGroups;
 use DreamFactory\Core\Exceptions\BadRequestException;
+use DreamFactory\Core\McpServer\Support\FunctionTools;
 use DreamFactory\Core\McpServer\Utility\AvailableServices;
 use DreamFactory\Core\Models\BaseServiceConfigModel;
 use DreamFactory\Core\Models\Service;
@@ -130,6 +131,7 @@ class McpServerConfig extends BaseServiceConfigModel
     public static function setConfig($id, $config, $local_config = null)
     {
         $customTools = $config['custom_tools'] ?? null;
+        FunctionTools::checkAvailable($customTools);
         unset($config['custom_tools']);
 
         // Read-only projection of the OAuth client row — never written back.
@@ -357,13 +359,13 @@ class McpServerConfig extends BaseServiceConfigModel
                 break;
             case 'semantic_tools':
                 $schema['label'] = 'Semantic tools';
-                $schema['description'] = 'Off (default): no tool per definition. On: every approved metric and verified query in the semantic catalog of an exposed database also becomes a tool of its own (metric_<name>, query_<name>) with typed parameters, which models call more reliably than copying the definition. The tools run the approved definition under the caller\'s role, stay listed when lazy tool loading is on, and follow approvals within about 30 seconds.';
+                $schema['description'] = 'Off (default): no tool per definition. On, while Semantic catalog is on too: every approved metric and verified query in the semantic catalog of an exposed database also becomes a tool of its own (metric_<name>, query_<name>) with typed parameters, which models call more reliably than copying the definition. The tools run the approved definition under the caller\'s role, and stay listed when lazy tool loading is on. The tool list follows approvals within about 30 seconds; a definition that is no longer approved is refused right away.';
                 $schema['type'] = 'boolean';
                 $schema['default'] = false;
                 break;
             case 'semantic_catalog':
                 $schema['label'] = 'Semantic catalog';
-                $schema['description'] = 'Off (default): tools and instructions are exactly as without a semantic catalog. On: clients get a get_semantics tool (approved business definitions, metrics and verified queries from the df-semantic catalog) and are told to call it first; get_data_model returns the enriched model with recorded column meanings and drops query templates the catalog supersedes; aggregate results use the requested aliases. Servers without df-semantic answer get_semantics with a short "no catalog" note. Clients must reconnect to pick up a change.';
+                $schema['description'] = 'Off (default): tools and instructions are exactly as without a semantic catalog. On: clients get a get_semantics tool (approved business definitions, metrics and verified queries from the df-semantic catalog) and are told to call it first; get_data_model returns the enriched model with recorded column meanings and drops query templates the catalog supersedes; aggregate results use the requested aliases. Semantic tools are offered only while this is on. Servers without df-semantic answer get_semantics with a short "no catalog" note. Clients must reconnect to pick up a change.';
                 $schema['type'] = 'boolean';
                 $schema['default'] = false;
                 break;

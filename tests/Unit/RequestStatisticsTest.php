@@ -83,9 +83,9 @@ class RequestStatisticsTest extends TestCase
     public function testBridgeAuditRowsAreWrittenAsBefore(): void
     {
         $bridge = self::src('src/Services/Mcp.php');
-        // the audit status counts only JSON-RPC errors, and a call that throws writes no audit row
+        // the audit status counts JSON-RPC errors and tool results flagged isError, and a call that throws writes no audit row
         $this->assertStringContainsString(
-            '$status = is_array($result) && array_key_exists(\'error\', $result) ? \'error\' : \'success\';', $bridge);
+            '$status = $toolError || array_key_exists(\'error\', $result) ? \'error\' : \'success\';', $bridge);
         $start = strpos($bridge, '} catch (\Throwable $e) {');
         $catch = substr($bridge, $start, strpos($bridge, 'throw $e;', $start) + 9 - $start);
         $this->assertStringNotContainsString('RequestLogger::log(', $catch);
