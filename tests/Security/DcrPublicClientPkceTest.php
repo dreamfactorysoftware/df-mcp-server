@@ -191,6 +191,24 @@ class DcrPublicClientPkceTest extends TestCase
         $this->assertNotSame($firstRefresh, $token->plainRefreshToken, 'public refresh rotates the refresh token');
         $this->assertNull(McpOAuthAccessToken::findValidRefreshToken($firstRefresh), 'the old refresh token is dead');
         $this->assertNotNull(McpOAuthAccessToken::findValidRefreshToken($token->plainRefreshToken));
+
+        // Refreshing within the second the token was issued leaves expires_at
+        // unchanged; it must be written all the same (some MySQL configurations
+        // reset the column in an UPDATE that omits it).
+        $written = [];
+        McpOAuthAccessToken::setEventDispatcher(new \Illuminate\Events\Dispatcher());
+        McpOAuthAccessToken::updating(function (McpOAuthAccessToken $t) use (&$written) {
+            $written = array_keys($t->getDirty());
+        });
+        try {
+            \Carbon\Carbon::setTestNow($token->expires_at->copy()->subHours(McpOAuthAccessToken::ACCESS_TOKEN_LIFETIME_HOURS));
+            $token->refresh();
+        } finally {
+            \Carbon\Carbon::setTestNow();
+            McpOAuthAccessToken::unsetEventDispatcher();
+        }
+        $this->assertContains('expires_at', $written);
+        $this->assertTrue($token->fresh()->expires_at->isFuture());
     }
 
     // ---- helpers ------------------------------------------------------------
