@@ -306,7 +306,7 @@ class McpOAuthController extends Controller
             ]);
 
             // Build redirect URL back to the client
-            $redirectParams = ['code' => $authCode->code];
+            $redirectParams = ['code' => $authCode->plainCode];
             if (!empty($state)) {
                 $redirectParams['state'] = $state;
             }
@@ -488,7 +488,7 @@ class McpOAuthController extends Controller
         ]);
 
         // Build redirect URL
-        $redirectParams = ['code' => $authCode->code];
+        $redirectParams = ['code' => $authCode->plainCode];
         if (!empty($state)) {
             // Get original state from pending authorization
             $pendingKey = 'mcp_oauth_pending_' . $state;
@@ -581,7 +581,7 @@ class McpOAuthController extends Controller
         cache()->forget($pendingKey);
 
         // Build redirect URL back to the original client
-        $redirectParams = ['code' => $authCode->code];
+        $redirectParams = ['code' => $authCode->plainCode];
         if (!empty($pending['state'])) {
             $redirectParams['state'] = $pending['state'];
         }
@@ -652,7 +652,7 @@ class McpOAuthController extends Controller
         cache()->forget($pendingKey);
 
         // Build redirect URL back to the original client
-        $redirectParams = ['code' => $authCode->code];
+        $redirectParams = ['code' => $authCode->plainCode];
         if (!empty($pending['state'])) {
             $redirectParams['state'] = $pending['state'];
         }
@@ -785,7 +785,7 @@ class McpOAuthController extends Controller
         ]);
 
         // Build redirect URL
-        $redirectParams = ['code' => $authCode->code];
+        $redirectParams = ['code' => $authCode->plainCode];
         if (!empty($originalState)) {
             $redirectParams['state'] = $originalState;
         }
@@ -931,10 +931,10 @@ class McpOAuthController extends Controller
         $authCode->consume();
 
         $tokenResponse = [
-            'access_token' => $accessToken->access_token,
+            'access_token' => $accessToken->plainAccessToken,
             'token_type' => 'Bearer',
             'expires_in' => McpOAuthAccessToken::ACCESS_TOKEN_LIFETIME_HOURS * 3600,
-            'refresh_token' => $accessToken->refresh_token,
+            'refresh_token' => $accessToken->plainRefreshToken,
         ];
 
         if (!empty($accessToken->scope)) {
@@ -999,10 +999,10 @@ class McpOAuthController extends Controller
         $token->refresh($clientAuth === OAuthClientPolicy::AUTH_PUBLIC);
 
         $tokenResponse = [
-            'access_token' => $token->access_token,
+            'access_token' => $token->plainAccessToken,
             'token_type' => 'Bearer',
             'expires_in' => McpOAuthAccessToken::ACCESS_TOKEN_LIFETIME_HOURS * 3600,
-            'refresh_token' => $token->refresh_token,
+            'refresh_token' => $token->plainRefreshToken,
         ];
 
         if (!empty($token->scope)) {
