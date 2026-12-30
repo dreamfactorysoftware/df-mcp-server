@@ -27,6 +27,8 @@ class McpOAuthAuthorizationCode extends Model
         'code_challenge',
         'code_challenge_method',
         'scope',
+        'role_id',
+        'app_id',
         'df_session_token',
         'user_email',
         'user_name',
@@ -35,6 +37,8 @@ class McpOAuthAuthorizationCode extends Model
 
     protected $casts = [
         'user_id' => 'integer',
+        'role_id' => 'integer',
+        'app_id' => 'integer',
         'df_session_token' => EncryptedSessionToken::class,
         'expires_at' => 'datetime',
     ];
@@ -73,7 +77,10 @@ class McpOAuthAuthorizationCode extends Model
             'user_email' => $data['user_email'],
             'user_name' => $data['user_name'] ?? null,
             'expires_at' => Carbon::now()->addMinutes(self::CODE_LIFETIME_MINUTES),
-        ]);
+        ] + array_filter(
+            // Only for a sign-in with a role (SignInRole).
+            ['role_id' => $data['role_id'] ?? null, 'app_id' => $data['app_id'] ?? null]
+        ));
         $authCode->plainCode = $code;
 
         return $authCode;

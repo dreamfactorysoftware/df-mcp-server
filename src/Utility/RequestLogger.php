@@ -6,6 +6,7 @@ namespace DreamFactory\Core\McpServer\Utility;
 
 use DreamFactory\Core\McpServer\Models\McpOAuthAccessToken;
 use DreamFactory\Core\McpServer\Models\McpRequestLog;
+use DreamFactory\Core\McpServer\Support\ClientIntroduction;
 use DreamFactory\Core\McpServer\Support\RequestStatistics;
 use DreamFactory\Core\Utility\Session;
 use Illuminate\Http\Request;
@@ -58,7 +59,7 @@ class RequestLogger
                 'role_id'       => Session::getRoleId(),
                 'app_id'        => Session::get('app.id'),
                 'client_id'     => $token?->client_id,
-                'client_name'   => self::resolveClientName($token) ?? self::resolveAppName(Session::get('app.id')),
+                'client_name'   => ClientIntroduction::of($request) ?? self::resolveClientName($token) ?? self::resolveAppName(Session::get('app.id')),
                 'method'        => $method,
                 'tool_name'     => $toolName,
                 'bytes_in'      => strlen($body),

@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DreamFactoryService, type DFAuthConfig, type FileContentResult } from './dreamfactory.service.js';
 import { SessionService } from './session.service.js';
 import type { ApiConfig, ToolStyle } from '../types.js';
-import { type ToolResponse, respond, sanitizeApiName, getAuth, createToolRegistrar, registerMergedTools, WRITE_VERBS } from './tool-utils.js';
+import { type ToolResponse, respond, sanitizeApiName, getAuth, saidOf, createToolRegistrar, registerMergedTools, WRITE_VERBS } from './tool-utils.js';
 
 type FileToolDefinition = {
   name: string;
@@ -195,7 +195,7 @@ export function registerFileApiTools(
             const files = await DreamFactoryService.listFiles(api.baseUrl, auth, path ?? '');
             results[api.name] = { success: true, data: files };
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = saidOf(error, server);
             results[api.name] = { success: false, error: message };
           }
         })

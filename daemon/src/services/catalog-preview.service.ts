@@ -29,6 +29,8 @@ export type PreviewInput = {
   clientName?: unknown;
   /** Overrides _mcpConfig.lazy_mode so the UI can show "what if". */
   lazyMode?: unknown;
+  /** true: each tool also with its arguments and its size. */
+  details?: unknown;
 };
 
 export type PreviewTool = {
@@ -40,6 +42,18 @@ export type PreviewTool = {
   write: boolean;
   /** Backend service the tool targets (prefixed database/file tools and named semantic tools). */
   service?: string;
+} & Partial<ToolDetails>;
+
+/** What one entry of tools/list costs the client's model, with the schema it reads. */
+export type ToolDetails = {
+  /** The argument schema exactly as tools/list sends it. */
+  inputSchema: unknown;
+  /** Serialized size of the whole entry in tools/list. */
+  bytes: number;
+  /** Estimate at 4 bytes a token, as the request log counts. */
+  tokens: number;
+  /** Part of the listed tools' size, 0 to 1. */
+  share: number;
 };
 
 export type PreviewResult = {
@@ -51,6 +65,8 @@ export type PreviewResult = {
   lazy: LazyDecision;
   /** What tools/list advertises INSTEAD of the catalog when lazy: facade + hot tools. Empty otherwise. */
   facade: string[];
+  /** With details, when lazy: the tools behind `facade`, sized among themselves. */
+  facade_tools?: PreviewTool[];
 };
 
 const LAZY_MODES: LazyMode[] = ['auto', 'on', 'off'];
@@ -80,7 +96,7 @@ export async function previewCatalog(input: PreviewInput): Promise<PreviewResult
   const server = createServer(
     serviceName, apiConfigs, new SessionService(),
     config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites,
-    { semanticRunnables, semanticCatalog: config.semanticCatalog, compactResults: config.compactResults }
+    { semanticRunnables, semanticCatalog: config.semanticCatalog, compactResults: config.compactResults, callerIsAgent: config.callerIsAgent }
   );
   const client = new Client({
     name: typeof input.clientName === 'string' && input.clientName !== '' ? input.clientName : 'df-admin-preview',
@@ -98,12 +114,19 @@ export async function previewCatalog(input: PreviewInput): Promise<PreviewResult
       ? await lazy.catalogTools()
       : { tools: advertised, bytes: JSON.stringify({ tools: advertised }).length };
     const custom = new Map((config.customTools ?? []).map(t => [t.name, t]));
+    const summary = (tools: ListedTool[]): PreviewTool[] => {
+      const summaries = tools.map(t => classify(t, apiConfigs, custom, semantic));
+      if (input.details !== true) return summaries;
+      const details = detailsOf(tools);
+      return summaries.map((s, i) => ({ ...s, ...details[i] }));
+    };
     return {
-      tools: catalog.tools.map(t => classify(t, apiConfigs, custom, semantic)),
+      tools: summary(catalog.tools),
       count: catalog.tools.length,
       bytes: catalog.bytes,
       lazy: decision,
-      facade: decision === 'lazy' ? advertised.map(t => t.name) : []
+      facade: decision === 'lazy' ? advertised.map(t => t.name) : [],
+      ...(input.details === true && decision === 'lazy' ? { facade_tools: summary(advertised) } : {})
     };
   } finally {
     await client.close().catch(() => undefined);
@@ -111,11 +134,24 @@ export async function previewCatalog(input: PreviewInput): Promise<PreviewResult
   }
 }
 
+type ListedTool = { name: string; title?: string; description?: string; inputSchema?: unknown; annotations?: { readOnlyHint?: boolean } };
+
+export function detailsOf(tools: ListedTool[]): ToolDetails[] {
+  const sizes = tools.map(t => JSON.stringify(t).length);
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  return tools.map((t, i) => ({
+    inputSchema: t.inputSchema ?? { type: 'object' },
+    bytes: sizes[i],
+    tokens: Math.round(sizes[i] / 4),
+    share: Math.round((sizes[i] / total) * 10_000) / 10_000
+  }));
+}
+
 const readOnly = (t: { name: string; annotations?: { readOnlyHint?: boolean } }, verb?: string): boolean =>
   t.annotations?.readOnlyHint ?? annotationsFor(verb ?? t.name).readOnlyHint === true;
 
 function classify(
-  t: { name: string; title?: string; description?: string; annotations?: { readOnlyHint?: boolean } },
+  t: ListedTool,
   apiConfigs: ApiConfig[],
   custom: Map<string, CustomToolDefinition>,
   semantic: Map<string, string>

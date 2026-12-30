@@ -46,6 +46,7 @@ final class ToolNames
         'list_roles', 'create_role', 'get_role', 'update_role',
         'list_apps', 'create_app', 'get_app',
         'list_admins', 'get_access_audit', 'call_system_api',
+        'look_at_data', 'draft_access', 'make_live', 'try_access', 'undo',
     ];
 
     /**

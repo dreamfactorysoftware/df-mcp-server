@@ -2,6 +2,7 @@ import * as z from 'zod/v4';
 import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DreamFactoryService, type DFAuthConfig } from './dreamfactory.service.js';
+import { authKey } from './df-headers.js';
 import { SessionService } from './session.service.js';
 import { baseTools, DEFAULT_GROUP_LIMIT, MAX_GROUP_LIMIT } from './tools.service.js';
 import { type CallStyle, createToolRegistrar, getAuth, respondError, sanitizeApiName } from './tool-utils.js';
@@ -316,10 +317,6 @@ function describe(r: SemanticRunnable, label: string): string {
   return parts.join(' ');
 }
 
-function authKey(baseUrl: string, auth: DFAuthConfig): string {
-  return createHash('sha256').update(`${baseUrl}\n${auth.sessionToken ?? ''}\n${auth.apiKey ?? ''}`).digest('hex');
-}
-
 /** One database's approved metrics and queries, read now with the caller's credentials and cached. Throws when it cannot. */
 async function fetchRunnables(c: ApiConfig, auth: DFAuthConfig, timeoutMs: number): Promise<SemanticRunnable[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -484,7 +481,7 @@ export function registerSemanticTools(
         }
         return base.handler(args, context, apiConfig, auth, {});
       },
-      { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, pinned: true }
+      { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, pinned: true, ownWords: true }
     );
   }
   return names;

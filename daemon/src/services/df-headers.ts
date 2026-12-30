@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { currentTraceContext, type TraceContext } from './trace.service.js';
 
 export const TRACE_HEADER = 'X-DreamFactory-Trace-Id';
@@ -48,4 +49,9 @@ export function dfHeaders(
     }
   }
   return headers;
+}
+
+/** One caller of one database, as a key for caches of what that caller may see. */
+export function authKey(baseUrl: string, auth: DfCredentials): string {
+  return createHash('sha256').update(`${baseUrl}\n${auth.sessionToken ?? ''}\n${auth.apiKey ?? ''}`).digest('hex');
 }

@@ -2,7 +2,9 @@
 
 namespace DreamFactory\Core\McpServer\Utility;
 
+use DreamFactory\Core\Enums\ServiceRequestorTypes;
 use DreamFactory\Core\Enums\ServiceTypeGroups;
+use DreamFactory\Core\Enums\VerbsMask;
 use DreamFactory\Core\Utility\Session as SessionUtilities;
 use Illuminate\Support\Facades\Log;
 
@@ -43,7 +45,7 @@ class AvailableServices
                 ]);
             }
 
-            return $scoped;
+            return self::withAccess($scoped);
         } catch (\Throwable $e) {
             Log::warning('Failed to resolve available services for MCP daemon', [
                 'error' => $e->getMessage(),
@@ -51,6 +53,56 @@ class AvailableServices
 
             return [];
         }
+    }
+
+    /**
+     * Adds to each database what the role may read of it: the access rules
+     * that apply to the service, reduced to GET. The daemon uses them to name
+     * only tables the role reads. An administrator reads everything and gets
+     * no such list.
+     *
+     * @param  array<int, array<string, mixed>>  $services
+     * @return array<int, array<string, mixed>>
+     */
+    private static function withAccess(array $services): array
+    {
+        if (SessionUtilities::isSysAdmin()) {
+            return $services;
+        }
+        $rules = (array) SessionUtilities::get('role.services');
+
+        return array_map(static fn (array $s) => ($s['category'] ?? 'database') === 'database'
+            ? $s + ['access' => self::readRules($rules, (string) ($s['name'] ?? ''))]
+            : $s, $services);
+    }
+
+    /**
+     * Pure: no Laravel, no I/O. Safe to unit-test.
+     *
+     * @param  array<int, mixed>  $rules  role.services of the session
+     * @return array<int, array{component: string, get: bool, all?: true}>
+     */
+    public static function readRules(array $rules, string $service): array
+    {
+        $own = [];
+        foreach ($rules as $rule) {
+            if (!is_array($rule)
+                || !(ServiceRequestorTypes::API & (int) ($rule['requestor_mask'] ?? ServiceRequestorTypes::API))) {
+                continue;
+            }
+            $for = (string) ($rule['service'] ?? '');
+            $entry = [
+                'component' => (string) ($rule['component'] ?? ''),
+                'get'       => (bool) (VerbsMask::GET_MASK & (int) ($rule['verb_mask'] ?? 0)),
+            ];
+            if (strcasecmp($for, $service) === 0) {
+                $own[] = $entry;
+            } elseif ($for === '') {
+                $own[] = $entry + ['all' => true];
+            }
+        }
+
+        return $own;
     }
 
     /**

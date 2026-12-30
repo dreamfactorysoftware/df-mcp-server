@@ -9,11 +9,13 @@ use DreamFactory\Core\McpServer\Support\DaemonTarget;
 use DreamFactory\Core\McpServer\Support\FunctionTools;
 use DreamFactory\Core\McpServer\Support\RequestStatistics;
 use DreamFactory\Core\McpServer\Support\SecretFieldManifest;
+use DreamFactory\Core\McpServer\Support\SignInRole;
 use DreamFactory\Core\McpServer\Models\McpCustomTool;
 use DreamFactory\Core\McpServer\Models\McpOAuthAccessToken;
 use DreamFactory\Core\McpServer\Utility\ApiKeyAuth;
 use DreamFactory\Core\McpServer\Utility\AvailableServices;
 use DreamFactory\Core\McpServer\Utility\RequestLogger;
+use DreamFactory\Core\McpServer\Support\ClientIntroduction;
 use DreamFactory\Core\McpServer\Utility\RoleAccessGate;
 use DreamFactory\Core\Models\App;
 use DreamFactory\Core\Utility\JWTUtilities;
@@ -101,7 +103,7 @@ class McpStreamController extends Controller
             return $auth;
         }
 
-        /** @var McpOAuthAccessToken|null $token null for API-key auth */
+        /** @var McpOAuthAccessToken|null $token null for API-key auth by the client itself */
         $token = $auth['token'];
         $dfSessionToken = $auth['session_token']; // null for key-only auth
 
@@ -127,6 +129,10 @@ class McpStreamController extends Controller
             SessionUtilities::setApiKey($auth['api_key']);
             if (!empty($dfSessionToken)) {
                 SessionUtilities::setSessionToken($dfSessionToken);
+            }
+            if ($token !== null) {
+                // Signed in with a role: nothing of the person's own session applies.
+                \Session::forget('user');
             }
             SessionUtilities::setSessionData($auth['app_id'], $auth['user_id']);
         } else {
@@ -213,6 +219,7 @@ class McpStreamController extends Controller
         // The system daemon masks service configs using DreamFactory's own secret field metadata.
         if (McpServiceTypes::isSystem($target['type'])) {
             $client->withSecretFields(SecretFieldManifest::cached());
+            $client->withPlace($request->getSchemeAndHttpHost());
         }
         try {
             RequestStatistics::reached();
@@ -220,6 +227,7 @@ class McpStreamController extends Controller
             // The daemon's savings ledger is internal — persist it, don't forward it to the MCP client.
             $ledger = json_decode((string) $response->headers->get('X-Mcp-Ledger'), true);
             $response->headers->remove('X-Mcp-Ledger');
+            ClientIntroduction::note($mcpService, $request, $response->headers->get('Mcp-Session-Id'));
             try {
                 $bytesOut = self::responseBytes($response);
                 // A tool call that fails is still HTTP 200; the daemon flags it in the ledger.
@@ -348,6 +356,29 @@ class McpStreamController extends Controller
         $token = $this->validateBearerToken($request);
         if ($token instanceof \Illuminate\Http\JsonResponse) {
             return $token;
+        }
+
+        // Signed in with a role: the call runs on the key that carries it,
+        // like a client with that key. The person stays in the request log
+        // (token); their own session is not used for the call.
+        if ($token->role_id !== null || $token->app_id !== null) {
+            $session = $this->validateSessionToken($request, $token->getDfSessionToken());
+            if ($session instanceof \Illuminate\Http\JsonResponse) {
+                return $session;
+            }
+            $apiKey = SignInRole::apiKeyFor($token);
+            if ($apiKey === null) {
+                return $this->unauthorizedResponse($request, 'Unauthorized: The role chosen at sign-in is no longer available. Sign in again.');
+            }
+
+            return [
+                'auth_type' => ApiKeyAuth::MODE_API_KEY,
+                'token' => $token,
+                'session_token' => null,
+                'api_key' => $apiKey,
+                'app_id' => $token->app_id,
+                'user_id' => null,
+            ];
         }
 
         return [

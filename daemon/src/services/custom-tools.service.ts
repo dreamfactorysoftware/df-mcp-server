@@ -282,7 +282,7 @@ export function registerCustomTools(
         }
         return executeCustomToolRequest(toolDef, params, auth);
       },
-      { annotations: customAnnotations(toolDef) }
+      { annotations: customAnnotations(toolDef), ownWords: true }
     );
   }
 }

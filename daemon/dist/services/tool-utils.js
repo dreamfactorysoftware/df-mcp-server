@@ -2,6 +2,7 @@ import * as z from 'zod/v4';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { lazyStateFor } from './lazy.service.js';
+import { forAgents, refusalOf } from './refusal.js';
 import { annotationsFor, registerArgSpec, serviceNameMap, specFor } from './args.js';
 /**
  * Result style for the tool call being served. compact_results (endpoint
@@ -35,18 +36,26 @@ export const respondError = (message) => ({
     content: [{ type: 'text', text: message }],
     isError: true
 });
-export const handleError = (error, operation) => {
+/** How the caller of this server can ask for access: with the tool, or 'person' where only agents would get it. */
+export const canAskForAccess = (server) => noAgents.has(server) ? 'person' : mentions.get(server)?.isOn('request_access') ?? false;
+/** The words of an error in a result that has others beside it, one for each service. */
+export const saidOf = (error, server) => error instanceof Error
+    ? refusalOf(error, canAskForAccess(server)) ?? forAgents(error.message)
+    : String(error);
+/** @param canAsk whether the server has the tool request_access, see canAskForAccess() */
+export const handleError = (error, operation, canAsk = false) => {
     if (!(error instanceof Error)) {
         return `Unknown error during ${operation}: ${String(error)}`;
     }
-    const message = error.message ?? '';
     // Every DF sub-call carries the key/session the PHP proxy already validated,
-    // so a 403 — or the 401 "User is not authenticated" df-core raises when a
-    // key-only role has no access to the resource — is a role denial, not an
-    // authentication failure. Say so, or the model wastes turns re-authenticating.
-    if (message.includes('403') || message.includes('Access forbidden') || message.includes('User is not authenticated')) {
-        return `Permission Error: the session's role may not ${operation}. Re-authenticating will not help; the role needs access granted in DreamFactory. DreamFactory said: ${message}`;
+    // so a 403 - or the 401 df-core raises when a key-only role has no access to
+    // the resource - is a matter of the role, not of the credentials. Say so, or
+    // the model wastes turns re-authenticating.
+    const refusal = refusalOf(error, canAsk);
+    if (refusal !== undefined) {
+        return refusal;
     }
+    const message = forAgents(error.message ?? '');
     if (message.includes('Authentication failed') || message.includes('401')) {
         return `Authentication Error: ${message}`;
     }
@@ -97,11 +106,35 @@ export function getAuth(sessionManager, sessionId) {
     }
     return { sessionToken, apiKey };
 }
+const mentions = new WeakMap();
+/** What the descriptions of this server may say about other tools. Set before the first tool is registered. */
+export const setMentions = (server, value) => { mentions.set(server, value); };
+const noAgents = new WeakSet();
+/** The caller of this server is no agent, and is not offered request_access for that reason alone. */
+export const setNoAgent = (server) => { noAgents.add(server); };
+export const mentionsFor = (server) => mentions.get(server);
+/** The arguments of the tool `name`, described without tools that are off. */
+function describedFor(name, schema, said) {
+    const shape = schema?.shape;
+    if (!said || !shape)
+        return schema;
+    const changed = {};
+    for (const [key, arg] of Object.entries(shape)) {
+        const text = arg?.description;
+        const kept = text === undefined ? undefined : said.text(name, text);
+        if (kept !== undefined && kept !== text)
+            changed[key] = arg.describe(kept);
+    }
+    return Object.keys(changed).length ? schema.extend(changed) : schema;
+}
 export function createToolRegistrar(server, disabledTools) {
-    return (name, title, description, schema, handler, opts = {}) => {
+    return (name, title, fullDescription, fullSchema, handler, opts = {}) => {
         if (disabledTools?.has(name)) {
             return;
         }
+        const said = opts.ownWords ? undefined : mentionsFor(server);
+        const description = said?.text(name, fullDescription) ?? fullDescription;
+        const schema = describedFor(name, fullSchema, said);
         const annotations = opts.annotations ?? annotationsFor(name);
         const spec = specFor(schema, opts.serviceNames);
         registerArgSpec(server, name, spec);
@@ -118,7 +151,7 @@ export function createToolRegistrar(server, disabledTools) {
             }
             catch (error) {
                 console.error(`[tool] ${name} unhandled error:`, error);
-                const failed = respondError(handleError(error, name));
+                const failed = respondError(handleError(error, name, canAskForAccess(server)));
                 return lazy ? lazy.finish(name, failed) : failed;
             }
         });
@@ -155,6 +188,7 @@ export function registerMergedTools(server, sessionManager, configs, tools, opts
     const { targetNoun, logLabel, disabledTools, runWith } = opts;
     const registerTool = createToolRegistrar(server, disabledTools);
     const notes = [];
+    const onFor = (config) => (verb) => !disabledTools?.has(verb) && !disabledTools?.has(`${sanitizeApiName(config.name)}_${verb}`);
     for (const tool of tools) {
         // Services this verb is still permitted on, after per-service disables.
         const allowed = configs.filter(c => !disabledTools?.has(`${sanitizeApiName(c.name)}_${tool.name}`));
@@ -182,7 +216,7 @@ export function registerMergedTools(server, sessionManager, configs, tools, opts
         registerTool(tool.name, tool.title, description, schema, async (params, context) => {
             const auth = getAuth(sessionManager, context.sessionId);
             if (only) {
-                return tool.handler(params, context, only, auth, { runWith });
+                return tool.handler(params, context, only, auth, { runWith, isOn: onFor(only) });
             }
             const { service, ...rest } = (params ?? {});
             const apiConfig = service ? byName.get(service) : undefined;
@@ -196,7 +230,7 @@ export function registerMergedTools(server, sessionManager, configs, tools, opts
                     available_services: allowedNames
                 });
             }
-            return tool.handler(rest, context, apiConfig, auth, { service: apiConfig.name, runWith });
+            return tool.handler(rest, context, apiConfig, auth, { service: apiConfig.name, runWith, isOn: onFor(apiConfig) });
         }, { serviceNames: only ? undefined : serviceNameMap(allowed) });
     }
     if (notes.length > 0) {

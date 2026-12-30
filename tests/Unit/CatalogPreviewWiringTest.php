@@ -2,6 +2,7 @@
 
 namespace DreamFactory\Core\McpServer\Tests\Unit;
 
+use DreamFactory\Core\McpServer\Http\Controllers\InternalMcpCatalogController;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -22,6 +23,63 @@ class CatalogPreviewWiringTest extends TestCase
         $path = __DIR__ . '/../../' . $rel;
         $this->assertFileExists($path);
         return file_get_contents($path);
+    }
+
+    public function testAPlannedChangeIsAnsweredAsADifferenceOfTheTwoLists(): void
+    {
+        $list = static fn (string ...$names) => array_map(static fn ($name) => ['name' => $name], $names);
+        $this->assertSame(
+            ['count' => 3, 'added' => ['metric_total_lent'], 'removed' => ['old']],
+            InternalMcpCatalogController::difference($list('a', 'b', 'old'), $list('a', 'b', 'metric_total_lent'))
+        );
+
+        $planned = new \ReflectionMethod(InternalMcpCatalogController::class, 'planned');
+        $ask = static fn (string $query) => $planned->invoke(null, \Illuminate\Http\Request::create('/x?' . $query));
+        $this->assertSame([null, []], $ask('role_id=3'), 'nothing planned: the answer is as before');
+        $this->assertSame([[], [12, 15]], $ask('approve=12,15,x'));
+        $this->assertSame([['semantic_catalog' => true, 'semantic_tools' => false], []], $ask('semantic_catalog=1&semantic_tools=false'));
+    }
+
+    public function testAServerCanBeDescribedBeforeItExists(): void
+    {
+        $draft = new \ReflectionMethod(InternalMcpCatalogController::class, 'draft');
+        $ask = static fn (string $query) => $draft->invoke(null, \Illuminate\Http\Request::create('/x?' . $query));
+        $this->assertNull($ask('role_id=3'), 'nothing described');
+        $this->assertSame(
+            ['exposed_services' => ['crm', 'hr'], 'tool_style' => 'merged', 'lazy_mode' => 'auto'],
+            $ask('exposed_services=crm,hr')
+        );
+        $this->assertSame(
+            ['exposed_services' => ['crm'], 'tool_style' => 'prefixed', 'lazy_mode' => 'auto', 'disabled_tools' => ['search'], 'allow_writes' => false, 'semantic_catalog' => true],
+            $ask('exposed_services=crm&tool_style=prefixed&disabled_tools=search&allow_writes=false&semantic_catalog=1')
+        );
+    }
+
+    public function testWhatAnAdministratorGetsIsSaidBesideTheRole(): void
+    {
+        $tables = ['lending' => ['borrower', 'loan'], 'files_db' => ['a']];
+        $this->assertSame([
+            'table_count' => 3, 'writes' => true, 'asked_for_role' => false,
+            'backends' => [
+                ['name' => 'lending', 'table_count' => 2, 'tables' => ['borrower', 'loan'], 'beyond_role_count' => 1, 'beyond_role' => ['borrower']],
+                ['name' => 'files_db', 'table_count' => 1, 'tables' => ['a'], 'beyond_role_count' => 0, 'beyond_role' => []],
+            ],
+        ], InternalMcpCatalogController::administrator($tables, ['lending' => ['borrower'], 'files_db' => []], []));
+
+        $unknown = InternalMcpCatalogController::administrator(
+            ['lending' => null, 'b' => ['a']], null, ['allow_writes' => false, 'sign_in_role_choice' => true]
+        );
+        $this->assertNull($unknown['table_count'], 'a database that cannot be listed: the number is not known');
+        $this->assertSame(['name' => 'lending', 'table_count' => null, 'tables' => null], $unknown['backends'][0]);
+        $this->assertFalse($unknown['writes']);
+        $this->assertTrue($unknown['asked_for_role']);
+    }
+
+    public function testArgumentSchemasStayObjects(): void
+    {
+        $json = '{"tools":[{"name":"get_tables","inputSchema":{"type":"object","properties":{}}},{"name":"plain"}]}';
+        $preview = \DreamFactory\Core\McpServer\Client\McpDaemonClient::withSchemasAsSent(json_decode($json, true), $json);
+        $this->assertSame($json, json_encode($preview));
     }
 
     public function testRouteIsRegisteredUnderAuthCheck(): void
@@ -47,7 +105,7 @@ class CatalogPreviewWiringTest extends TestCase
         $this->assertSame(1, substr_count($s, 'AvailableServices::resolve('));
         $run = strpos($s, 'RoleSession::run(');
         $this->assertNotFalse($run);
-        $this->assertGreaterThan($run, strpos($s, 'AvailableServices::resolve('), 'resolve() runs inside the role session');
+        $this->assertGreaterThan(strpos($s, '= $asRole(function () use ($resolve'), strpos($s, '$available = $resolve();'), 'resolve() runs inside the role session');
         $this->assertGreaterThan($run, strpos($s, 'RoleSession::backendAccess('), 'verbs are read as the role');
         // Named semantic tools: read as the role, and only where it may GET _spec (how the daemon loads them).
         $this->assertGreaterThan($run, strpos($s, '$this->semantics($available)'));
@@ -59,7 +117,7 @@ class CatalogPreviewWiringTest extends TestCase
         $this->assertStringNotContainsString('getServiceListByGroup', $s);
 
         // Daemon routing and gating as the proxy does it; type-gated to the data plane.
-        $this->assertStringContainsString('DaemonTarget::forServiceType($service->getType())', $s);
+        $this->assertStringContainsString('DaemonTarget::forServiceType(McpServiceTypes::DATA)', $s);
         $this->assertStringContainsString("if (!\$target['enabled'])", $s);
         $this->assertStringContainsString('!== McpServiceTypes::DATA', $s);
 
@@ -69,6 +127,17 @@ class CatalogPreviewWiringTest extends TestCase
         $this->assertStringNotContainsString('rpcStateless(', $s);
         $this->assertStringNotContainsString('RequestLogger', $s);
         $this->assertStringNotContainsString('_mcpPayload', $s);
+    }
+
+    /** request_access is in the preview for whom it is in the list of tools. */
+    public function testPreviewSaysWhetherTheCallerIsAnAgent(): void
+    {
+        $s = $this->src('src/Http/Controllers/InternalMcpCatalogController.php');
+        $said = strpos($s, "\$config['caller_is_agent'] = McpDaemonClient::isForAgent(\$appId, \$roleId);");
+        $this->assertNotFalse($said);
+        $this->assertLessThan(strpos($s, '->catalogPreview('), $said);
+
+        $this->assertFalse(\DreamFactory\Core\McpServer\Client\McpDaemonClient::isForAgent(null, null));
     }
 
     public function testDaemonClientPreviewCarriesTheEnvelopeConfigButNoPayload(): void
@@ -126,5 +195,42 @@ class CatalogPreviewWiringTest extends TestCase
         $this->assertStringContainsString('client.listTools()', $svc);
         $this->assertStringNotContainsString('DreamFactoryService', $svc, 'no DreamFactory calls');
         $this->assertStringNotContainsString('callTool(', $svc, 'nothing is executed');
+    }
+
+    public function testANewServerPassesOnApprovedMeaningsWhenThereAreSome(): void
+    {
+        $capsule = new \Illuminate\Database\Capsule\Manager();
+        $capsule->addConnection(['driver' => 'sqlite', 'database' => ':memory:']);
+        $container = new \Illuminate\Container\Container();
+        $container->instance('db', $capsule->getDatabaseManager());
+        $container->bind('db.schema', fn () => $capsule->getConnection()->getSchemaBuilder());
+        $before = \Illuminate\Support\Facades\Facade::getFacadeApplication();
+        \Illuminate\Support\Facades\Facade::clearResolvedInstances();
+        \Illuminate\Support\Facades\Facade::setFacadeApplication($container);
+        try {
+            $available = [['name' => 'crm', 'category' => 'database'], ['name' => 'hr'], ['name' => 'files', 'category' => 'file']];
+            $none = [['name' => 'crm', 'count' => 0], ['name' => 'hr', 'count' => 0]];
+            $this->assertSame(['total' => 0, 'databases' => $none, 'new_servers' => ['semantic_catalog' => false]], InternalMcpCatalogController::approvedMeanings($available));
+
+            $schema = $capsule->getConnection()->getSchemaBuilder();
+            $schema->create('service', function ($t) {
+                $t->increments('id');
+                $t->string('name');
+            });
+            $schema->create('semantic_entry', function ($t) {
+                $t->integer('service_id');
+                $t->string('status');
+            });
+            $capsule->getConnection()->table('service')->insert([['name' => 'crm'], ['name' => 'hr'], ['name' => 'shop']]);
+            $capsule->getConnection()->table('semantic_entry')->insert([
+                ['service_id' => 1, 'status' => 'approved'], ['service_id' => 1, 'status' => 'approved'], ['service_id' => 1, 'status' => 'draft'], ['service_id' => 3, 'status' => 'approved'],
+            ]);
+            $found = InternalMcpCatalogController::approvedMeanings($available);
+            $this->assertSame([2, 2, 0, true], [$found['total'], $found['databases'][0]['count'], $found['databases'][1]['count'], $found['new_servers']['semantic_catalog']]);
+            $this->assertFalse(InternalMcpCatalogController::approvedMeanings([['name' => 'hr']])['new_servers']['semantic_catalog']);
+        } finally {
+            \Illuminate\Support\Facades\Facade::clearResolvedInstances();
+            \Illuminate\Support\Facades\Facade::setFacadeApplication($before);
+        }
     }
 }

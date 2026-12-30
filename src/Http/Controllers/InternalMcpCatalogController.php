@@ -9,6 +9,7 @@ use DreamFactory\Core\McpServer\Client\McpDaemonClient;
 use DreamFactory\Core\McpServer\Enums\McpServiceTypes;
 use DreamFactory\Core\McpServer\Support\DaemonTarget;
 use DreamFactory\Core\McpServer\Support\RoleSession;
+use DreamFactory\Core\McpServer\Support\SignInRole;
 use DreamFactory\Core\McpServer\Utility\AvailableServices;
 use DreamFactory\Core\Enums\ServiceRequestorTypes;
 use DreamFactory\Core\Enums\Verbs;
@@ -17,6 +18,8 @@ use DreamFactory\Core\Models\Role;
 use DreamFactory\Core\Utility\Session;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Admin-only catalog preview (issue #64): what tools/list would return from an
@@ -30,10 +33,27 @@ use Illuminate\Http\Request;
  * shared AvailableServices helper — plus the role's verbs per backend (union
  * over every row for that service, with component scoping flagged), so the
  * UI can mark tools that are advertised but denied at call time.
+ *
+ * With administrator=true it also says what an administrator gets who signs
+ * in to the same server, and with exposed_services in place of a service it
+ * answers for a server that is about to be created.
+ *
+ * approved_meanings says how many approved entries the semantic catalog has
+ * for each database behind the server, and whether a new server is best
+ * created with semantic_catalog on. Servers that exist stay as they are.
  */
 class InternalMcpCatalogController extends Controller
 {
     private const LAZY_MODES = ['auto', 'on', 'off'];
+
+    /** Table names per database in the administrator's part; table_count has them all. */
+    private const TABLES_LISTED = 500;
+
+    /** Settings a server that does not exist yet can be asked about with; the rest is as in a new one. */
+    private const DRAFT_FLAGS = ['allow_writes', 'semantic_catalog', 'semantic_tools', 'compact_results', 'sign_in_role_choice'];
+
+    private const MEANINGS = 'semantic_entry';
+    private const ENRICHER = 'DreamFactory\\Core\\Semantic\\Enricher\\SemanticModelEnricher';
 
     public function preview(Request $request): JsonResponse
     {
@@ -41,11 +61,13 @@ class InternalMcpCatalogController extends Controller
             return $this->fail(403, 'Admin access required.');
         }
 
-        $service = $this->mcpService((string) $request->get('service', ''));
-        if ($service === null) {
+        $ref = (string) $request->get('service', '');
+        $draft = $ref === '' ? self::draft($request) : null;
+        $service = $this->mcpService($ref);
+        if ($service === null && $draft === null) {
             return $this->fail(404, 'MCP service not found.');
         }
-        if ($service->getType() !== McpServiceTypes::DATA) {
+        if ($service !== null && $service->getType() !== McpServiceTypes::DATA) {
             return $this->fail(400, 'Only data-plane MCP services (type "mcp") have a backend tool catalog to preview.');
         }
 
@@ -65,35 +87,47 @@ class InternalMcpCatalogController extends Controller
                 return $this->fail(400, 'That app has no default role; API-key clients using it are rejected.');
             }
         }
-        if ($roleId === null) {
+        $administrator = $request->boolean('administrator');
+        if ($roleId === null && !$administrator) {
             return $this->fail(400, 'role_id or app_id is required.');
         }
 
-        try {
-            $roleInfo = Role::getCachedInfo($roleId);
-        } catch (\Throwable $e) {
-            $roleInfo = null;
-        }
-        if (!is_array($roleInfo) || empty($roleInfo['id'])) {
-            return $this->fail(404, 'Role not found.');
+        $roleInfo = null;
+        if ($roleId !== null) {
+            try {
+                $roleInfo = Role::getCachedInfo($roleId);
+            } catch (\Throwable $e) {
+                $roleInfo = null;
+            }
+            if (!is_array($roleInfo) || empty($roleInfo['id'])) {
+                return $this->fail(404, 'Role not found.');
+            }
         }
 
-        $target = DaemonTarget::forServiceType($service->getType());
+        $target = DaemonTarget::forServiceType(McpServiceTypes::DATA);
         if (!$target['enabled']) {
             return $this->fail(503, $target['disabled_message']);
         }
 
-        $config = $service->getConfig();
+        $config = $service === null ? $draft : $service->getConfig();
         $config = is_array($config) ? $config : [];
+        $config['caller_is_agent'] = McpDaemonClient::isForAgent($appId, $roleId);
+        $name = $service === null ? 'preview' : $service->getName();
         $lazyMode = (string) $request->get('lazy_mode', '');
         $lazyMode = in_array($lazyMode, self::LAZY_MODES, true) ? $lazyMode : null;
         $clientName = trim((string) $request->get('client', '')) ?: 'df-admin-preview';
 
+        // The switches of a draft describe it; there is nothing yet that they would change.
+        [$planned, $approve] = $service === null ? [null, []] : self::planned($request);
+
         // Resolve the catalog and the verb masks AS the previewed role, then
-        // hand the admin their own session back.
+        // hand the admin their own session back. Without a role the preview is
+        // the administrator's own.
         $roleActive = (bool) ($roleInfo['is_active'] ?? true);
-        [$availableServices, $backends, $semantics] = RoleSession::run($roleInfo, $appId, function () use ($service, $config, $roleActive): array {
-            $available = AvailableServices::resolve($service->getName(), $config);
+        $asRole = static fn (callable $fn): mixed => $roleInfo === null ? $fn() : RoleSession::run($roleInfo, $appId, $fn);
+        $resolve = static fn (): array => AvailableServices::resolve($name, $config);
+        [$availableServices, $backends, $semantics, $semanticsThen] = $asRole(function () use ($resolve, $config, $roleActive, $planned, $approve): array {
+            $available = $resolve();
             $backends = array_map(static fn (array $s): array => [
                 'name'     => $s['name'],
                 'type'     => $s['type'] ?? null,
@@ -103,25 +137,197 @@ class InternalMcpCatalogController extends Controller
             // Named tools need both switches, as in the daemon (parseMcpConfig).
             $named = !empty($config['semantic_tools']) && !empty($config['semantic_catalog']);
 
-            return [$available, $backends, $named ? $this->semantics($available) : []];
+            $now = $named ? $this->semantics($available) : [];
+            if ($planned === null) {
+                return [$available, $backends, $now, []];
+            }
+            $then = $planned + $config;
+            $named = !empty($then['semantic_tools']) && !empty($then['semantic_catalog']);
+
+            return [$available, $backends, $now, $named ? $this->semantics($available, $approve) : []];
         });
 
         $preview = (new McpDaemonClient($target['url']))->catalogPreview(
-            $service->getName(), $config, $availableServices, $clientName, $lazyMode, $semantics
+            $name, $config, $availableServices, $clientName, $lazyMode, $semantics, $request->boolean('details')
         );
         if (isset($preview['error'])) {
             return $this->fail((int) ($preview['status'] ?? 502), (string) $preview['error']);
         }
+        if ($planned !== null) {
+            $then = (new McpDaemonClient($target['url']))->catalogPreview(
+                $name, $planned + $config, $availableServices, $clientName, $lazyMode, $semanticsThen
+            );
+            if (isset($then['error'])) {
+                return $this->fail((int) ($then['status'] ?? 502), (string) $then['error']);
+            }
+            $preview['planned'] = self::difference($preview['tools'] ?? [], $then['tools'] ?? []);
+        }
+        if ($administrator) {
+            $tables = $this->tables($roleInfo === null ? $availableServices : $resolve());
+            $unread = $roleInfo === null ? null : $asRole(static fn (): array => self::notRead($tables, $roleActive));
+            $preview['administrator'] = self::administrator($tables, $unread, $config);
+        }
 
         return response()->json([
-            'service'    => ['id' => $service->getServiceId(), 'name' => $service->getName(), 'type' => $service->getType()],
-            'role'       => ['id' => (int) $roleInfo['id'], 'name' => $roleInfo['name'] ?? null, 'is_active' => (bool) ($roleInfo['is_active'] ?? true)],
+            'service'    => $service === null ? null : ['id' => $service->getServiceId(), 'name' => $service->getName(), 'type' => $service->getType()],
+            'role'       => $roleInfo === null ? null : ['id' => (int) $roleInfo['id'], 'name' => $roleInfo['name'] ?? null, 'is_active' => $roleActive],
             'app_id'     => $appId,
             'client'     => $clientName,
             'lazy_mode'  => $lazyMode ?? ($config['lazy_mode'] ?? 'auto'),
             'tool_style' => $config['tool_style'] ?? 'prefixed',
             'backends'   => $backends,
+            'approved_meanings' => self::approvedMeanings($availableServices),
         ] + $preview);
+    }
+
+    /**
+     * The config of a server that does not exist yet, from the request; null
+     * when none is described. What is not said is as in a newly created one.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function draft(Request $request): ?array
+    {
+        $exposed = AvailableServices::names($request->get('exposed_services'));
+        if ($exposed === []) {
+            return null;
+        }
+        $config = ['exposed_services' => $exposed, 'tool_style' => 'merged', 'lazy_mode' => 'auto'];
+        if (in_array($request->get('tool_style'), ['merged', 'prefixed'], true)) {
+            $config['tool_style'] = $request->get('tool_style');
+        }
+        $disabled = AvailableServices::names($request->get('disabled_tools'));
+        if ($disabled !== []) {
+            $config['disabled_tools'] = $disabled;
+        }
+        foreach (self::DRAFT_FLAGS as $flag) {
+            $value = AvailableServices::boolOrNull($request->get($flag));
+            if ($value !== null) {
+                $config[$flag] = $value;
+            }
+        }
+
+        return $config;
+    }
+
+    /**
+     * The tables of each database, by the names the API uses; null where they
+     * cannot be listed.
+     *
+     * @param array<int, array<string, mixed>> $available
+     * @return array<string, string[]|null> service name => tables
+     */
+    private function tables(array $available): array
+    {
+        $out = [];
+        foreach ($available as $s) {
+            if (($s['category'] ?? 'database') !== 'database') {
+                continue;
+            }
+            $name = (string) ($s['name'] ?? '');
+            $out[$name] = null;
+            try {
+                $service = app('df.service')->getService($name);
+                if (method_exists($service, 'getTableNames')) {
+                    $out[$name] = [];
+                    foreach ($service->getTableNames() as $table) {
+                        $out[$name][] = is_object($table) ? (string) $table->getName(true) : (string) $table;
+                    }
+                    sort($out[$name], SORT_NATURAL | SORT_FLAG_CASE);
+                }
+            } catch (\Throwable $e) {
+                $out[$name] = null;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Of these tables, the ones the current (previewed) session may not read.
+     *
+     * @param array<string, string[]|null> $tables
+     * @return array<string, string[]>
+     */
+    private static function notRead(array $tables, bool $roleActive): array
+    {
+        $out = [];
+        foreach ($tables as $service => $names) {
+            $out[$service] = array_values(array_filter($names ?? [], static fn (string $table): bool => !$roleActive
+                || !Session::checkServicePermission(Verbs::GET, (string) $service, '_table/' . $table, ServiceRequestorTypes::API, false)));
+        }
+
+        return $out;
+    }
+
+    /**
+     * What an administrator gets who signs in to this server: every table of
+     * the databases behind it, whatever the roles for it may read.
+     *
+     * @param array<string, string[]|null>  $tables
+     * @param array<string, string[]>|null  $unread what the previewed role may not read
+     * @param array<string, mixed>          $config
+     * @return array<string, mixed>
+     */
+    public static function administrator(array $tables, ?array $unread, array $config): array
+    {
+        $backends = [];
+        foreach ($tables as $service => $names) {
+            $backends[] = [
+                'name'        => (string) $service,
+                'table_count' => $names === null ? null : count($names),
+                'tables'      => $names === null ? null : array_slice($names, 0, self::TABLES_LISTED),
+            ] + ($unread === null ? [] : [
+                'beyond_role_count' => $names === null ? null : count($unread[$service] ?? []),
+                'beyond_role'       => $names === null ? null : array_slice($unread[$service] ?? [], 0, self::TABLES_LISTED),
+            ]);
+        }
+
+        return [
+            'table_count'    => in_array(null, $tables, true) ? null : array_sum(array_map('count', $tables)),
+            // Off is an explicit value, as the daemon reads it (parseMcpConfig).
+            'writes'         => AvailableServices::boolOrNull($config['allow_writes'] ?? null) !== false,
+            'asked_for_role' => SignInRole::offered($config, McpServiceTypes::DATA),
+            'backends'       => $backends,
+        ];
+    }
+
+    /**
+     * What the caller is about to change: the service's semantic switches
+     * (semantic_catalog, semantic_tools) and the entries to be approved
+     * (approve=12,15). Null when nothing is planned.
+     *
+     * @return array{0: ?array<string, bool>, 1: int[]}
+     */
+    private static function planned(Request $request): array
+    {
+        $flags = [];
+        foreach (['semantic_catalog', 'semantic_tools'] as $flag) {
+            $value = filter_var($request->get($flag), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            if ($request->get($flag) !== null && $value !== null) {
+                $flags[$flag] = $value;
+            }
+        }
+        $approve = array_values(array_filter(array_map('intval', explode(',', (string) $request->get('approve', '')))));
+
+        return [$flags === [] && $approve === [] ? null : $flags, $approve];
+    }
+
+    /**
+     * How the tool list will differ.
+     *
+     * @return array{count: int, added: string[], removed: string[]}
+     */
+    public static function difference(array $now, array $then): array
+    {
+        $now = array_column($now, 'name');
+        $then = array_column($then, 'name');
+
+        return [
+            'count'   => count($then),
+            'added'   => array_values(array_diff($then, $now)),
+            'removed' => array_values(array_diff($now, $then)),
+        ];
     }
 
     /**
@@ -130,10 +336,17 @@ class InternalMcpCatalogController extends Controller
      * that gets no named tools for the service; nor does a service that fails.
      *
      * @param array<int, array<string, mixed>> $available
+     * @param int[] $approve entries read as if they were approved
      * @return array<string, mixed> service name => semantics block
      */
-    private function semantics(array $available): array
+    private function semantics(array $available, array $approve = []): array
     {
+        if ($approve !== []) {
+            // df-semantic is optional, and earlier versions of it cannot preview.
+            return method_exists(self::ENRICHER, 'withApproved')
+                ? (self::ENRICHER)::withApproved($approve, fn () => $this->semantics($available))
+                : $this->semantics($available);
+        }
         $out = [];
         foreach ($available as $s) {
             $name = (string) ($s['name'] ?? '');
@@ -153,6 +366,37 @@ class InternalMcpCatalogController extends Controller
         }
 
         return $out;
+    }
+
+    /**
+     * Approved entries of the semantic catalog, by database.
+     *
+     * @param array<int, array<string, mixed>> $available
+     * @return array{total: int, databases: array<int, array{name: string, count: int}>, new_servers: array{semantic_catalog: bool}}
+     */
+    public static function approvedMeanings(array $available): array
+    {
+        $names = [];
+        foreach ($available as $s) {
+            if (($s['category'] ?? 'database') === 'database') {
+                $names[] = (string) ($s['name'] ?? '');
+            }
+        }
+        $counts = [];
+        try {
+            // df-semantic is optional.
+            if ($names !== [] && Schema::hasTable(self::MEANINGS)) {
+                $counts = DB::table(self::MEANINGS . ' as m')->join('service as s', 's.id', '=', 'm.service_id')
+                    ->where('m.status', 'approved')->whereIn('s.name', $names)
+                    ->groupBy('s.name')->selectRaw('s.name as name, count(*) as entries')->pluck('entries', 'name')->all();
+            }
+        } catch (\Throwable $e) {
+            $counts = [];
+        }
+        $databases = array_map(static fn (string $name): array => ['name' => $name, 'count' => (int) ($counts[$name] ?? 0)], $names);
+        $total = array_sum(array_column($databases, 'count'));
+
+        return ['total' => $total, 'databases' => $databases, 'new_servers' => ['semantic_catalog' => $total > 0]];
     }
 
     /** Look an MCP service up by name or numeric id; null when it does not exist. */

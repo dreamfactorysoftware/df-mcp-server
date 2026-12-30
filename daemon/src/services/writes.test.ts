@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from '../utils/utils.js';
+import { createServer, parseMcpConfig } from '../utils/utils.js';
 import { SessionService } from './session.service.js';
 import { handleError, WRITE_VERBS } from './tool-utils.js';
 import type { ApiConfig, ToolStyle, CustomToolDefinition } from '../types.js';
@@ -23,8 +23,8 @@ process.env.MCP_ALLOW_FUNCTION_TOOLS = 'true';
 const db = (name: string): ApiConfig => ({ name, baseUrl: `http://df/api/v2/${name}`, category: 'database', type: 'mysql' });
 const file = (name: string): ApiConfig => ({ name, baseUrl: `http://df/api/v2/${name}`, category: 'file', type: 'local_file' });
 
-async function connect(apiConfigs: ApiConfig[], opts: { style?: ToolStyle; lazy?: LazyMode; writes?: boolean; sessions?: SessionService } = {}) {
-  const server = createServer('svc', apiConfigs, opts.sessions ?? new SessionService(), undefined, undefined, opts.lazy ?? 'off', opts.style ?? 'prefixed', opts.writes ?? true);
+async function connect(apiConfigs: ApiConfig[], opts: { style?: ToolStyle; lazy?: LazyMode; writes?: boolean; sessions?: SessionService; agent?: boolean } = {}) {
+  const server = createServer('svc', apiConfigs, opts.sessions ?? new SessionService(), undefined, undefined, opts.lazy ?? 'off', opts.style ?? 'prefixed', opts.writes ?? true, { callerIsAgent: opts.agent });
   const client = new Client({ name: 'claude-code', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
@@ -123,19 +123,38 @@ test('server instructions say the server is read-only only when writes are off',
   assert.doesNotMatch(off.getInstructions() ?? '', /create_records|call_stored_procedure|create_folder|delete_file/);
 });
 
-test('handleError: DF role denials are permission errors, never authentication errors', () => {
+test('handleError: DF role denials are refusals, never authentication errors', () => {
   const denied401 = new Error('{"error":{"code":401,"message":"User is not authenticated.","status_code":401}}');
   const denied403 = new Error('{"error":{"code":403,"message":"Access Forbidden.","status_code":403}}');
   for (const e of [denied401, denied403]) {
     const msg = handleError(e, 'sales_delete_records');
-    assert.match(msg, /^Permission Error: the session's role may not sales_delete_records/);
+    assert.equal(msg, 'Not allowed. Do not retry.');
     assert.doesNotMatch(msg, /Authentication Error/);
   }
   // A genuinely bad credential is still an authentication error.
   assert.match(handleError(new Error('{"error":{"code":401,"message":"Invalid token."}}'), 'x'), /^Authentication Error/);
 });
 
-test('a key-backed call denied by role reaches the client as isError Permission Error', async () => {
+test('caller_is_agent: only an explicit false counts', () => {
+  assert.equal(parseMcpConfig({}).callerIsAgent, true);
+  assert.equal(parseMcpConfig(undefined).callerIsAgent, true);
+  assert.equal(parseMcpConfig({ caller_is_agent: true }).callerIsAgent, true);
+  assert.equal(parseMcpConfig({ caller_is_agent: false }).callerIsAgent, false);
+});
+
+test('request_access is offered to agents only', async () => {
+  for (const lazy of ['off', 'on'] as LazyMode[]) {
+    const all = await names(await connect([db('sales')], { lazy, agent: true }));
+    const others = await names(await connect([db('sales')], { lazy, agent: false }));
+    if (lazy === 'off') assert.ok(all.includes('request_access'));
+    assert.deepEqual(others, all.filter(n => n !== 'request_access'), lazy);
+  }
+  const client = await connect([db('sales')], { agent: false });
+  const { tools } = await client.listTools();
+  assert.doesNotMatch(JSON.stringify(tools) + client.getInstructions(), /request_access/);
+});
+
+test('a key-backed call denied by role reaches the client as isError', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => new Response(
     JSON.stringify({ error: { code: 401, message: 'User is not authenticated.', status_code: 401 } }),
@@ -147,8 +166,19 @@ test('a key-backed call denied by role reaches the client as isError Permission 
     const client = await connect([db('sales')], { sessions });
     const r = await client.callTool({ name: 'sales_delete_records', arguments: { tableName: 'orders', ids: ['1'] } });
     assert.equal(r.isError, true);
-    assert.match(text(r), /^Permission Error/);
+    assert.equal(text(r), 'Not allowed. Do not retry. To ask an administrator, call request_access.');
     assert.doesNotMatch(text(r), /Authentication Error/);
+    // Only agents have request_access: other keys are told whom to ask.
+    for (const lazy of ['off', 'on'] as LazyMode[]) {
+      for (const agent of [true, false]) {
+        const c = await connect([db('sales')], { sessions, lazy, agent });
+        const args = { tableName: 'orders', ids: ['1'] };
+        const answer = await c.callTool(lazy === 'on'
+          ? { name: 'call_tool', arguments: { name: 'sales_delete_records', arguments: args } }
+          : { name: 'sales_delete_records', arguments: args });
+        assert.equal(text(answer), `Not allowed. Do not retry.${agent ? ' To ask an administrator, call request_access.' : ' To get access, tell the person you work for: an administrator can allow it.'}`, `${lazy} ${agent}`);
+      }
+    }
   } finally {
     globalThis.fetch = original;
   }

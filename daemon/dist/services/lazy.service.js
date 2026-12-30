@@ -3,7 +3,7 @@ import * as z from 'zod/v4';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { normalizeObjectSchema } from '@modelcontextprotocol/sdk/server/zod-compat.js';
-import { respond, respondError, handleError } from './tool-utils.js';
+import { respond, respondError, handleError, canAskForAccess } from './tool-utils.js';
 import { ledgerSet, ledgerBump } from './ledger.js';
 import { annotationsFor, normalizeArgs, registerArgSpec, specFor } from './args.js';
 const FACADE = new Set(['search_tools', 'describe_tool', 'call_tool', 'fetch_more', 'list_tools']);
@@ -384,7 +384,7 @@ export class LazyState {
             return this.finish(name, await t.handler(parsed.data, context), true);
         }
         catch (error) {
-            return this.finish(name, respondError(handleError(error, name)), true);
+            return this.finish(name, respondError(handleError(error, name, canAskForAccess(this.server))), true);
         }
     }
 }
@@ -415,7 +415,7 @@ export function installLazyFacade(server, state) {
                 return await handler(params ?? {}, ctx ?? {});
             }
             catch (error) {
-                return respondError(handleError(error, name));
+                return respondError(handleError(error, name, canAskForAccess(server)));
             }
         });
     };

@@ -91,17 +91,18 @@ class AllowWritesWiringTest extends TestCase
         $this->assertStringContainsString('READ-ONLY', self::src('daemon/src/utils/utils.ts'), 'instructions mention read-only');
     }
 
-    public function testRoleDenialsMapToPermissionErrorsBeforeTheAuthenticationBranch(): void
+    public function testRoleDenialsAreToldBeforeTheAuthenticationBranch(): void
     {
         $src = self::src('daemon/src/services/tool-utils.ts');
         $fn = substr($src, strpos($src, 'export const handleError'), 1500);
 
-        $permission = strpos($fn, "message.includes('User is not authenticated')");
+        $refusal = strpos($fn, 'refusalOf(error, canAsk)');
         $auth = strpos($fn, "message.includes('Authentication failed') || message.includes('401')");
-        $this->assertNotFalse($permission);
+        $this->assertNotFalse($refusal);
         $this->assertNotFalse($auth);
-        $this->assertLessThan($auth, $permission, 'the 401 "User is not authenticated" role denial must be classified before the generic 401 branch');
-        $this->assertStringContainsString("message.includes('403')", substr($fn, 0, $auth));
-        $this->assertStringContainsString('Permission Error: the session\'s role may not ${operation}', $fn);
+        $this->assertLessThan($auth, $refusal, 'what a role does not allow is told before the generic 401 branch');
+        $words = self::src('daemon/src/services/refusal.ts');
+        $this->assertStringContainsString('User is not authenticated|Access forbidden', $words);
+        $this->assertStringContainsString('Not allowed. Do not retry.', $words);
     }
 }

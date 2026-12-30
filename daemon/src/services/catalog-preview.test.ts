@@ -154,3 +154,36 @@ test('named semantic tools are previewed from the semantics PHP sends, only with
     assert.ok(!(await preview({ tool_style: 'merged', ...off })).tools.some(t => /metric_|query_/.test(t.name)), JSON.stringify(off));
   }
 });
+
+test('details: each tool with the schema and description of tools/list, its size and its part of the whole', async () => {
+  const input = { serviceName: 'preview-details', _mcpConfig: { lazy_mode: 'off', tool_style: 'merged' }, _mcpAvailableServices: [db('ordersdb')] };
+  const plain = await previewCatalog(input);
+  assert.ok(plain.tools.every(t => !('inputSchema' in t) && !('tokens' in t)), 'only when asked for');
+
+  const r = await previewCatalog({ ...input, details: true });
+  assert.deepEqual(r.tools.map(({ inputSchema, bytes, tokens, share, ...t }) => t), plain.tools);
+  const data = byName(r.tools).get('get_table_data')!;
+  const schema = data.inputSchema as any;
+  assert.equal(schema.type, 'object');
+  assert.ok(schema.required.includes('table_name'));
+  assert.ok(schema.properties.table_name.description);
+  assert.ok(data.description!.length > 80);
+  assert.equal(data.tokens, Math.round(data.bytes! / 4));
+  // The entries, the commas between them and {"tools":[]} are the whole list.
+  assert.equal(r.tools.reduce((sum, t) => sum + t.bytes!, 0) + r.tools.length - 1 + '{"tools":[]}'.length, r.bytes);
+  assert.ok(Math.abs(r.tools.reduce((sum, t) => sum + t.share!, 0) - 1) < 0.01);
+  assert.equal(r.facade_tools, undefined);
+});
+
+test('details of a lazy server also size what the client sees first', async () => {
+  const r = await previewCatalog({ serviceName: 'preview-details-lazy', _mcpConfig: { lazy_mode: 'on' }, _mcpAvailableServices: [db('ordersdb')], details: true });
+  assert.deepEqual(r.facade_tools!.map(t => t.name), r.facade);
+  assert.ok(r.facade_tools!.every(t => t.tokens! > 0 && t.inputSchema));
+});
+
+test('the preview offers request_access to agents only', async () => {
+  const has = async (config: object) => (await previewCatalog({ _mcpConfig: config, _mcpAvailableServices: [] })).tools.some(t => t.name === 'request_access');
+  assert.equal(await has({}), true);
+  assert.equal(await has({ caller_is_agent: true }), true);
+  assert.equal(await has({ caller_is_agent: false }), false);
+});

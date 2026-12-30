@@ -1,12 +1,15 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerDreamFactoryTools } from '../services/tools.service.js';
+import { baseTools, registerDreamFactoryTools } from '../services/tools.service.js';
+import { FILE_TOOL_NAMES } from '../services/file-api.tools.js';
 import { registerCustomTools, functionToolsEnabled, isFunctionTool } from '../services/custom-tools.service.js';
 import { registerGlobalTools } from '../services/global-tools.service.js';
 import { createLazyState, installLazyFacade, LAZY_INSTRUCTIONS } from '../services/lazy.service.js';
 import { installArgNormalizer } from '../services/args.js';
 import { DreamFactoryService } from '../services/dreamfactory.service.js';
 import { namedRunWith, registerSemanticTools } from '../services/semantic-tools.service.js';
-import { installCompactResults } from '../services/tool-utils.js';
+import { installCompactResults, sanitizeApiName, setMentions, setNoAgent } from '../services/tool-utils.js';
+import { mentionsOf } from '../services/tool-mentions.js';
+import { scopesFrom } from '../services/table-scope.js';
 import packageJson from '../../package.json' with { type: 'json' };
 export function getSessionId(req) {
     const header = req.headers['mcp-session-id'];
@@ -70,6 +73,17 @@ export function parseConfigFromHeaders(req) {
         baseUrl
     };
 }
+function toApiConfigs(services, rootUrl) {
+    const scopes = scopesFrom(services);
+    return services.map((s, i) => ({
+        name: s.name,
+        baseUrl: `${rootUrl}/${s.name}`,
+        category: (s.category ?? 'database'),
+        type: s.type,
+        label: s.label,
+        ...(scopes[i] ? { scope: scopes[i] } : {}),
+    }));
+}
 /**
  * Parse pre-resolved services from the X-Mcp-Available-Services header.
  * The PHP layer resolves these via ServiceManager (bypasses RBAC), so the
@@ -82,13 +96,7 @@ export function parseAvailableServicesList(services, rootUrl) {
     try {
         const typed = services;
         // Empty is a real catalog (scoped connection with no backends), not "missing".
-        return typed.map(s => ({
-            name: s.name,
-            baseUrl: `${rootUrl}/${s.name}`,
-            category: (s.category ?? 'database'),
-            type: s.type,
-            label: s.label,
-        }));
+        return toApiConfigs(typed, rootUrl);
     }
     catch (e) {
         console.warn('[parseAvailableServicesList] Failed to parse services:', e);
@@ -109,13 +117,7 @@ function parseAvailableServicesHeader(req, rootUrl) {
             return null;
         }
         // Empty array is authoritative — PHP scoped the catalog to nothing.
-        return services.map(s => ({
-            name: s.name,
-            baseUrl: `${rootUrl}/${s.name}`,
-            category: (s.category ?? 'database'),
-            type: s.type,
-            label: s.label,
-        }));
+        return toApiConfigs(services, rootUrl);
     }
     catch (e) {
         console.warn('[parseAvailableServicesHeader] Failed to parse header:', e);
@@ -188,7 +190,7 @@ const isOn = (v) => [true, 1, '1', 'true'].includes(v);
  * real session gets.
  */
 export function parseMcpConfig(mcpConfigData) {
-    const parsed = { lazyMode: 'auto', toolStyle: 'prefixed', allowWrites: true, semanticTools: false, semanticCatalog: false, compactResults: false };
+    const parsed = { lazyMode: 'auto', toolStyle: 'prefixed', allowWrites: true, semanticTools: false, semanticCatalog: false, compactResults: false, callerIsAgent: true };
     if (!mcpConfigData || typeof mcpConfigData !== 'object' || Array.isArray(mcpConfigData)) {
         return parsed;
     }
@@ -209,6 +211,8 @@ export function parseMcpConfig(mcpConfigData) {
     // Named tools are part of the catalog: switching the catalog off takes them away too.
     parsed.semanticTools = parsed.semanticCatalog && isOn(data.semantic_tools);
     parsed.compactResults = isOn(data.compact_results);
+    // Not said by an older DreamFactory: then as before.
+    parsed.callerIsAgent = data.caller_is_agent !== false;
     if (Array.isArray(data.disabled_tools) && data.disabled_tools.length > 0) {
         parsed.disabledTools = new Set(data.disabled_tools);
         console.log(`Disabled tools (${parsed.disabledTools.size}):`, [...parsed.disabledTools]);
@@ -264,7 +268,17 @@ export function createServer(serviceName, apiConfigs, sessionManager, disabledTo
         console.log(`[function-tools-disabled] not registering ${blockedFunctions.length} function tool(s):`, blockedFunctions.map(t => t.name));
         customTools = customTools.filter(t => !blockedFunctions.includes(t));
     }
-    const instructions = [
+    // Answers agents only, so no other caller is offered it.
+    const noAgent = options.callerIsAgent === false && !disabledTools?.has('request_access');
+    if (noAgent)
+        disabledTools = new Set([...(disabledTools ?? []), 'request_access']);
+    // Tools that are not offered here are named nowhere.
+    const mentions = mentionsOf(disabledTools, apiConfigs, sanitizeApiName, {
+        database: baseTools({ semanticCatalog, compactResults }).map(t => t.name),
+        file: FILE_TOOL_NAMES,
+    });
+    const modelOn = mentions.isOn('get_data_model', merged || dbApis.length === 0 ? undefined : sanitizeApiName(dbApis[0]));
+    const instructions = mentions.instructions([
         `You are connected to the DreamFactory service "${serviceName}".`,
         allowWrites ? '' : 'THIS SERVER IS READ-ONLY: writes are disabled by the administrator. No tool can create, update or delete records or files, or execute stored procedures/functions. Do not look for such tools or ask to have them enabled — answer from reads and aggregates only.',
         hiddenCustom.length > 0 ? `${hiddenCustom.length} custom tool${hiddenCustom.length === 1 ? '' : 's'} hidden because writes are off.` : '',
@@ -277,15 +291,17 @@ export function createServer(serviceName, apiConfigs, sessionManager, disabledTo
         semanticCatalog
             ? `IMPORTANT: Call \`${p}get_semantics\` FIRST. It returns the approved business definitions for the data in a few KB: warnings about traps in the data, what terms like "current" mean, and metrics and verified queries with the exact tool and arguments to run them. When a question matches one, run it as given. Otherwise call \`${p}get_data_model\` before composing any query of your own.`
             : `IMPORTANT: Call \`${p}get_data_model\` FIRST before making any data queries.`,
-        'The data model provides in a single ~10-20KB response:',
-        '- Every table with all columns (name, type, primary key, foreign keys)',
-        '- Foreign key references showing how tables connect',
+        ...(modelOn ? [
+            'The data model provides in a single ~10-20KB response:',
+            '- Every table with all columns (name, type, primary key, foreign keys)',
+            '- Foreign key references showing how tables connect',
+        ] : []),
         '- Structural patterns you MUST handle correctly:',
         '  * HIERARCHIES: Self-referencing FKs (e.g. dept.parent_dept_id → dept.dept_id) mean',
         '    records form a TREE. You must use recursive traversal to find ALL descendants,',
         '    not just direct children. Aggregate metrics must roll up through ALL levels.',
         '  * JUNCTION TABLES: Many-to-many relationships via intermediate tables.',
-        '- Row counts per table',
+        modelOn ? '- Row counts per table' : '',
         '',
         '## Tool Usage Guide',
         'Argument names are snake_case (table_name, count_only, include_count); camelCase is accepted too. Unknown arguments are rejected, never ignored.',
@@ -371,13 +387,16 @@ export function createServer(serviceName, apiConfigs, sessionManager, disabledTo
             })()
             : []),
         ...(lazyMode !== 'off' ? [LAZY_INSTRUCTIONS.replaceAll('{prefix}', examplePrefix)] : [])
-    ].filter(Boolean).join('\n');
+    ].filter(Boolean).join('\n'));
     const server = new McpServer({
         name: `DreamFactory MCP (${serviceName})`,
         version: packageJson?.version ?? 'dev'
     }, {
         instructions
     });
+    setMentions(server, mentions);
+    if (noAgent)
+        setNoAgent(server);
     // Must exist before any registerTool call so the registrar can catalog tools.
     const lazy = lazyMode !== 'off' ? createLazyState(server, serviceName, lazyMode) : undefined;
     // Agent identity/access tools — always available, not service-prefixed.

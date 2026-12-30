@@ -292,13 +292,13 @@ app.all('/mcp/:serviceName', async (req: Request, res: Response) => {
         return undefined;
       }
     })();
-    const { disabledTools, customTools, lazyMode, toolStyle, allowWrites, semanticTools, semanticCatalog, compactResults } = parseMcpConfig(mcpConfigData);
+    const { disabledTools, customTools, lazyMode, toolStyle, allowWrites, semanticTools, semanticCatalog, compactResults, callerIsAgent } = parseMcpConfig(mcpConfigData);
     // Opt-in named semantic tools, read with the caller's credentials so the role scopes them.
     const semanticRunnables = semanticTools
       ? await loadSemanticRunnables(apiConfigs, { sessionToken: dfSessionToken, apiKey: dfApiKey })
       : [];
     // Endpoint opt-ins; all off (the default) is exactly 1.4.1.
-    const serverOptions = { semanticRunnables, semanticCatalog, compactResults };
+    const serverOptions = { semanticRunnables, semanticCatalog, compactResults, callerIsAgent };
 
     const hasCustomTools = customTools !== undefined && customTools.length > 0;
     const catalogFromPhp = Array.isArray(availableServicesFromBody)

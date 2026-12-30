@@ -1,4 +1,6 @@
 import { dfHeaders } from './df-headers.js';
+import { BY_TOOL_HEADER, isFinal, RequestFailed } from './refusal.js';
+import { routineBody } from './routine-body.js';
 import { collectRewrites, MASKING_REWRITES_HEADER, rewrittenColumns } from './masking-note.js';
 /**
  * Default timeout (in ms) for all HTTP requests to the DreamFactory API.
@@ -160,7 +162,7 @@ export class DreamFactoryService {
         return this.request('GET', `${baseUrl}/_schema/${encodeURIComponent(tableName)}`, auth);
     }
     /** `rewrites` collects what Data Masking changed in the request (see masking-note.ts). */
-    static async getTableData(baseUrl, auth, options = {}, rewrites) {
+    static async getTableData(baseUrl, auth, options = {}, rewrites, byTool = false) {
         const params = new URLSearchParams();
         const append = (key, value) => {
             if (value === undefined || value === null || value === '') {
@@ -186,7 +188,7 @@ export class DreamFactoryService {
         append('include_schema', options.include_schema);
         append('ids', options.ids);
         const url = `${baseUrl}/_table/${encodeURIComponent(String(options.table_name ?? ''))}`;
-        return this.request('GET', url, auth, params, undefined, rewrites);
+        return this.request('GET', url, auth, params, undefined, rewrites, byTool ? { [BY_TOOL_HEADER]: '1' } : undefined);
     }
     static async createRecords(tableName, baseUrl, auth, records, options = {}) {
         return this.request('POST', `${baseUrl}/_table/${encodeURIComponent(tableName)}`, auth, this.buildParams(options), {
@@ -224,7 +226,7 @@ export class DreamFactoryService {
             params.set('wrapper', wrapper);
         if (returns)
             params.set('returns', returns);
-        return this.request('POST', `${baseUrl}/_proc/${encodeURIComponent(procedureName)}`, auth, params, parameters ?? {});
+        return this.request('POST', `${baseUrl}/_proc/${encodeURIComponent(procedureName)}`, auth, params, routineBody(parameters));
     }
     static async getStoredFunctions(baseUrl, auth) {
         return this.request('GET', `${baseUrl}/_func`, auth);
@@ -233,7 +235,7 @@ export class DreamFactoryService {
         const params = new URLSearchParams();
         if (returns)
             params.set('returns', returns);
-        return this.request('POST', `${baseUrl}/_func/${encodeURIComponent(functionName)}`, auth, params, parameters ?? {});
+        return this.request('POST', `${baseUrl}/_func/${encodeURIComponent(functionName)}`, auth, params, routineBody(parameters));
     }
     static async getDatabaseResources(baseUrl, auth, options = {}) {
         return this.request('GET', baseUrl, auth, this.buildParams(options));
@@ -241,7 +243,8 @@ export class DreamFactoryService {
     /**
      * Server-side aggregation via DreamFactory's GROUP BY + aggregate fields support.
      * Pushes SUM/COUNT/AVG/MIN/MAX down to the database in a single API call.
-     * Falls back to client-side pagination if the server doesn't support aggregate fields.
+     * Falls back to client-side pagination if the server doesn't support aggregate fields;
+     * a call that was refused, or is about a table that is not there, ends with that answer.
      */
     static async aggregateData(baseUrl, auth, options, behaviour = {}, rewrites = new Set()) {
         const { table_name: tableName, aggregates, filter, group_by: groupBy } = options;
@@ -336,7 +339,8 @@ export class DreamFactoryService {
                     : { results, mode: 'server-side', groups: results.length };
             }
             catch (serverErr) {
-                if (serverErr instanceof AggregateNotCalculated)
+                // Reading the rows instead is for databases that do not calculate, not for calls that were refused.
+                if (serverErr instanceof AggregateNotCalculated || isFinal(serverErr))
                     throw serverErr;
                 console.warn('[aggregateData] Server-side aggregation failed, falling back to client-side:', serverErr instanceof Error ? serverErr.message : serverErr);
             }
@@ -364,7 +368,7 @@ export class DreamFactoryService {
                 params.filter = filter;
             if (offset === 0)
                 params.include_count = true;
-            const data = await this.getTableData(baseUrl, auth, params, rewrites);
+            const data = await this.getTableData(baseUrl, auth, params, rewrites, true);
             const rows = (data?.resource ?? []);
             if (totalCount === null && data?.meta?.count !== undefined) {
                 totalCount = data.meta.count;
@@ -517,11 +521,11 @@ export class DreamFactoryService {
         if (!response.ok) {
             const text = await response.text();
             console.error(`[DreamFactoryService.requestRaw] Error response:`, text);
-            throw new Error(text || response.statusText);
+            throw new RequestFailed(text || response.statusText, response.status);
         }
         return response;
     }
-    static async request(method, url, auth, params, body, rewrites) {
+    static async request(method, url, auth, params, body, rewrites, more) {
         // Require at least one auth method (API-key-only works when the app has a role)
         if (!auth.sessionToken && !auth.apiKey) {
             throw new Error('Either session token or API key is required');
@@ -533,6 +537,7 @@ export class DreamFactoryService {
         const headers = {
             Accept: 'application/json',
             ...dfHeaders(auth, target),
+            ...more,
         };
         if (body) {
             headers['Content-Type'] = typeof body === 'string' ? 'text/plain' : 'application/json';
@@ -548,11 +553,13 @@ export class DreamFactoryService {
         if (!response.ok) {
             const text = await response.text();
             console.error(`[DreamFactoryService.request] Error response:`, text);
-            throw new Error(text || response.statusText);
+            throw new RequestFailed(text || response.statusText, response.status);
         }
         if (rewrites)
             collectRewrites(response.headers.get(MASKING_REWRITES_HEADER), rewrites);
-        return response.json();
+        // A function that gives null answers 200 without a body.
+        const text = await response.text();
+        return text.trim() === '' ? null : JSON.parse(text);
     }
 }
 /** A number, or text that is a number from end to end (databases return decimals as text). */

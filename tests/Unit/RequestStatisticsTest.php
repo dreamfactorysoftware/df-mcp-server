@@ -128,7 +128,7 @@ class RequestStatisticsTest extends TestCase
 
         $this->assertStringContainsString("RequestStatistics::hopHeaders('mcp', \$baseUrl, ", $proxy);
         $this->assertStringContainsString("RequestStatistics::hopHeaders(RequestStatistics::currentOrigin() ?? 'mcp', \$baseUrl, \$mcpServiceId)", $rpc);
-        $this->assertStringContainsString('TraceId::HEADER] = \\DreamFactory\\Core\\Utility\\TraceId::get();', $rpc, 'the bridge sends the trace id');
+        $this->assertStringContainsString('TraceId::HEADER] = self::traceId();', $rpc, 'the bridge sends the trace id');
     }
 
     public function testEveryStatisticsCallIsGuarded(): void

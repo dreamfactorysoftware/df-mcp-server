@@ -31,6 +31,7 @@ class McpStreamMiddleware
         'oauth-callback' => 'oauthCallback',
         'oauth-complete' => 'oauthComplete',
         'login' => 'login',
+        'connect-as' => 'connectAs',
         'df-callback' => 'dfCallback',
         'token' => 'token',
     ];

@@ -1,6 +1,6 @@
 import * as z from 'zod/v4';
 import { DreamFactoryService } from './dreamfactory.service.js';
-import { respond, sanitizeApiName, getAuth, createToolRegistrar, registerMergedTools, WRITE_VERBS } from './tool-utils.js';
+import { respond, sanitizeApiName, getAuth, saidOf, createToolRegistrar, registerMergedTools, WRITE_VERBS } from './tool-utils.js';
 function fileContentToToolResponse(result) {
     switch (result.kind) {
         case 'image':
@@ -149,7 +149,7 @@ export function registerFileApiTools(server, sessionManager, apiConfigs, disable
                 results[api.name] = { success: true, data: files };
             }
             catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
+                const message = saidOf(error, server);
                 results[api.name] = { success: false, error: message };
             }
         }));

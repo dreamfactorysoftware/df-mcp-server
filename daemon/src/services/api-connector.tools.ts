@@ -2,8 +2,9 @@ import * as z from 'zod/v4';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DreamFactoryService } from './dreamfactory.service.js';
 import { SessionService } from './session.service.js';
+import { scopeSchema } from './table-scope.js';
 import type { ApiConfig } from '../types.js';
-import { respond, sanitizeApiName, getAuth, createToolRegistrar } from './tool-utils.js';
+import { respond, sanitizeApiName, getAuth, saidOf, createToolRegistrar } from './tool-utils.js';
 import { DB_TOOL_NAMES } from './tools.service.js';
 import { FILE_TOOL_NAMES } from './file-api.tools.js';
 
@@ -65,7 +66,7 @@ export function registerApiConnectorTools(
             const tables = await DreamFactoryService.getTables(api.baseUrl, auth);
             results[api.name] = { success: true, data: tables };
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = saidOf(error, server);
             results[api.name] = { success: false, error: message };
           }
         })
@@ -91,9 +92,9 @@ export function registerApiConnectorTools(
         dbConfigs.map(async (api) => {
           try {
             const schema = await DreamFactoryService.getTableSchema(table_name, api.baseUrl, auth);
-            results[api.name] = { found: true, schema };
+            results[api.name] = { found: true, schema: scopeSchema(schema, api.scope) };
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = saidOf(error, server);
             if (message.includes('404') || message.includes('not found')) {
               results[api.name] = { found: false };
             } else {
@@ -127,7 +128,7 @@ export function registerApiConnectorTools(
             const procedures = await DreamFactoryService.getStoredProcedures(api.baseUrl, auth);
             results[api.name] = { success: true, data: procedures };
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = saidOf(error, server);
             results[api.name] = { success: false, error: message };
           }
         })
@@ -153,7 +154,7 @@ export function registerApiConnectorTools(
             const functions = await DreamFactoryService.getStoredFunctions(api.baseUrl, auth);
             results[api.name] = { success: true, data: functions };
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = saidOf(error, server);
             results[api.name] = { success: false, error: message };
           }
         })
@@ -179,7 +180,7 @@ export function registerApiConnectorTools(
             const resources = await DreamFactoryService.getDatabaseResources(api.baseUrl, auth, {});
             results[api.name] = { success: true, data: resources };
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            const message = saidOf(error, server);
             results[api.name] = { success: false, error: message };
           }
         })
