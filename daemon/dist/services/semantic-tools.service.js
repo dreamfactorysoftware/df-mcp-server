@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { createHash } from 'node:crypto';
 import { DreamFactoryService } from './dreamfactory.service.js';
+import { authKey } from './df-headers.js';
 import { baseTools, DEFAULT_GROUP_LIMIT, MAX_GROUP_LIMIT } from './tools.service.js';
 import { createToolRegistrar, getAuth, respondError, sanitizeApiName } from './tool-utils.js';
 import { lazyStateFor } from './lazy.service.js';
@@ -300,9 +301,6 @@ function describe(r, label) {
     parts.push('Runs the definition the data owners approved; prefer it over composing the query yourself.');
     return parts.join(' ');
 }
-function authKey(baseUrl, auth) {
-    return createHash('sha256').update(`${baseUrl}\n${auth.sessionToken ?? ''}\n${auth.apiKey ?? ''}`).digest('hex');
-}
 /** One database's approved metrics and queries, read now with the caller's credentials and cached. Throws when it cannot. */
 async function fetchRunnables(c, auth, timeoutMs) {
     let timer;
@@ -454,7 +452,7 @@ export function registerSemanticTools(server, sessionManager, apiConfigs, runnab
                 return respondError(`${name}: ${e instanceof Error ? e.message : e}`);
             }
             return base.handler(args, context, apiConfig, auth, {});
-        }, { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, pinned: true });
+        }, { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, pinned: true, ownWords: true });
     }
     return names;
 }

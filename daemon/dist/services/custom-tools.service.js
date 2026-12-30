@@ -229,6 +229,6 @@ export function registerCustomTools(server, customTools, sessionManager, disable
                 // Auth not available — custom tool will run without DF headers
             }
             return executeCustomToolRequest(toolDef, params, auth);
-        }, { annotations: customAnnotations(toolDef) });
+        }, { annotations: customAnnotations(toolDef), ownWords: true });
     }
 }

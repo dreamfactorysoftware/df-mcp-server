@@ -26,6 +26,25 @@ class AvailableServicesTest extends TestCase
         ];
     }
 
+    /** The rules the daemon needs to tell which tables a role reads. */
+    public function testReadRulesAreTheRulesForTheServiceAndForAllServices(): void
+    {
+        $rules = [
+            ['service' => 'mysql', 'component' => '_table/loan/*', 'verb_mask' => 3, 'requestor_mask' => 1],
+            ['service' => 'MySQL', 'component' => '_table/payment/*', 'verb_mask' => 2, 'requestor_mask' => 1],
+            ['service' => 'mysql', 'component' => '_table/script/*', 'verb_mask' => 1, 'requestor_mask' => 2],
+            ['service' => 'postgres', 'component' => '*', 'verb_mask' => 31, 'requestor_mask' => 1],
+            ['service' => null, 'component' => '*', 'verb_mask' => 1],
+            'unreadable',
+        ];
+        $this->assertSame([
+            ['component' => '_table/loan/*', 'get' => true],
+            ['component' => '_table/payment/*', 'get' => false],
+            ['component' => '*', 'get' => true, 'all' => true],
+        ], AvailableServices::readRules($rules, 'mysql'));
+        $this->assertSame([], AvailableServices::readRules([], 'mysql'));
+    }
+
     public function testUnscopedReturnsTheFullCatalog(): void
     {
         $result = AvailableServices::scope($this->catalog, [], false);

@@ -8,6 +8,8 @@ import type { ApiConfig, ToolStyle } from '../types.js';
 import { type CallStyle, createToolRegistrar, getAuth, registerMergedTools, respond, sanitizeApiName, type ToolResponse, WRITE_VERBS } from './tool-utils.js';
 import { serviceNameMap } from './args.js';
 import { withMaskingNote } from './masking-note.js';
+import { scopeDataModel, scopeRecords, scopeSchema, scopeSchemaList, scopeSpec } from './table-scope.js';
+import { glossaryOf, withFieldMeanings, withMeanings, withoutNulls } from './table-meanings.js';
 
 type ToolDefinition = {
   name: string;
@@ -29,14 +31,52 @@ type ToolDefinition = {
  * `{prefix}_{verb}` in prefixed mode, `service` added in merged mode.
  */
 export function adaptQueryTemplates(model: any, call: CallStyle = {}): any {
-  const templates = model?.query_templates;
-  if (!templates || typeof templates !== 'object') return model;
+  const all = model?.query_templates;
+  if (!all || typeof all !== 'object') return model;
+  // A call that this server does not accept is no example.
+  const templates = call.isOn
+    ? Object.fromEntries(Object.entries<any>(all).filter(([, t]) => typeof t?.tool !== 'string' || call.isOn!(t.tool)))
+    : all;
+  if (Object.keys(templates).length !== Object.keys(all).length) model = { ...model, query_templates: templates };
   for (const t of Object.values(templates) as any[]) {
     if (!t || typeof t.tool !== 'string') continue;
     if (call.prefix) t.tool = `${call.prefix}_${t.tool}`;
     if (call.service && t.params && typeof t.params === 'object') t.params = { ...t.params, service: call.service };
   }
   return model;
+}
+
+const DATE = /^(\d{4})-\d\d-\d\d/;
+const EXAMPLE_DATES = /^(.+) BETWEEN \d{4}-\d\d-\d\d AND \d{4}-\d\d-\d\d$/;
+
+/**
+ * df-core's example for a date column filters the same year for every table.
+ * Take the years from the sample rows of the column instead, so that the
+ * example finds records when it is run as it stands. The samples are the ones
+ * the caller gets: a column without a readable date there has no such example,
+ * and a model without samples says that the dates are made up.
+ */
+export function realExampleDates(model: any): any {
+  const templates = model?.query_templates;
+  if (!templates || typeof templates !== 'object') return model;
+  const out: Record<string, any> = {};
+  for (const [key, t] of Object.entries<any>(templates)) {
+    const column = EXAMPLE_DATES.exec(t?.params?.filter ?? '')?.[1];
+    if (column === undefined) {
+      out[key] = t;
+      continue;
+    }
+    const rows = model.tables?.[t.params.table_name]?.sample_data;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      out[key] = { ...t, note: `The dates are only an example: look up which ones the column has first (order=${column} DESC, limit=1).` };
+      continue;
+    }
+    const years = rows.map(row => DATE.exec(String(row?.[column] ?? ''))?.[1]).filter((y): y is string => y !== undefined).sort();
+    if (years.length) {
+      out[key] = { ...t, params: { ...t.params, filter: `${column} BETWEEN ${years[0]}-01-01 AND ${years[years.length - 1]}-12-31` } };
+    }
+  }
+  return { ...model, query_templates: out };
 }
 
 /**
@@ -211,7 +251,10 @@ export function slimDataModel(model: any, opts: { tables?: string[]; samples?: n
         return table === undefined || keep.has(table);
       }));
     }
-    if (notFound.length) out.tables_not_found = notFound;
+    if (notFound.length) {
+      out.tables_not_found = notFound;
+      out.note = `Not in this model: ${notFound.join(', ')}. Either there is no such table, or your role may not read it.`;
+    }
     out.tables_omitted = Object.keys(model.tables).filter(n => !keep.has(n)).length;
   }
   return out;
@@ -275,7 +318,7 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
     handler: async (args, _context, apiConfig, auth) => {
       const options = { compact: true, ...args };
       const data = await DreamFactoryService.getApiSpec(apiConfig.baseUrl, auth, options);
-      return respond(data);
+      return respond(scopeSpec(data, apiConfig.scope));
     }
   },
   {
@@ -317,6 +360,7 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
         refresh: args?.refresh,
         ...(f.semanticCatalog ? { enrich: true } : {})
       });
+      model = realExampleDates(scopeDataModel(model, apiConfig.scope));
       if (f.compactResults) model = slimDataModel(model, { tables: args?.tables, samples: args?.samples, detail: args?.detail });
       if (f.semanticCatalog) model = dropTemplates(model, args?.templates);
       model = adaptQueryTemplates(model, call);
@@ -339,8 +383,12 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
     description: 'Full definition of ONE table: columns with types, nullability and defaults, primary and foreign keys, and the related-table aliases usable in get_table_data related=. Use it after get_data_model when one table needs closer inspection. get_table_fields returns only the column list and get_table_relationships only the relationship graph.',
     schema: z.object({ table_name: z.string().describe('Exact table name as returned by get_tables or get_data_model.') }),
     handler: async ({ table_name }, _context, apiConfig, auth) => {
-      const data = await DreamFactoryService.getTableSchema(table_name, apiConfig.baseUrl, auth);
-      return respond(data);
+      const [data, glossary] = await Promise.all([
+        DreamFactoryService.getTableSchema(table_name, apiConfig.baseUrl, auth),
+        f.semanticCatalog ? glossaryOf(apiConfig, auth) : []
+      ]);
+      const schema = withMeanings(scopeSchema(data, apiConfig.scope), glossary);
+      return respond(f.semanticCatalog || f.compactResults ? withoutNulls(schema) : schema);
     }
   },
   {
@@ -373,7 +421,7 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
       const params = f.compactResults && args?.limit === undefined && !wantsAll ? { ...args, limit: DEFAULT_ROW_LIMIT, include_count: args?.include_count ?? true } : args;
       const rewrites = new Set<string>();
       const data = await DreamFactoryService.getTableData(apiConfig.baseUrl, auth, params, rewrites);
-      return respond(withMaskingNote(data, rewrites));
+      return respond(withMaskingNote(scopeRecords(data, apiConfig.scope), rewrites));
     }
   },
   {
@@ -440,8 +488,11 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
       refresh: z.boolean().optional().describe('Bypass the schema cache and re-read from the database.')
     }),
     handler: async ({ table_name, refresh }, _context, apiConfig, auth) => {
-      const data = await DreamFactoryService.getTableFields(table_name, apiConfig.baseUrl, auth, refresh);
-      return respond(data);
+      const [data, glossary] = await Promise.all([
+        DreamFactoryService.getTableFields(table_name, apiConfig.baseUrl, auth, refresh),
+        f.semanticCatalog ? glossaryOf(apiConfig, auth) : []
+      ]);
+      return respond(withFieldMeanings(scopeSchemaList(data, apiConfig.scope), table_name, glossary));
     }
   },
   {
@@ -454,7 +505,7 @@ function buildBaseTools(f: ToolFeatures): ToolDefinition[] {
     }),
     handler: async ({ table_name, refresh }, _context, apiConfig, auth) => {
       const data = await DreamFactoryService.getTableRelationships(table_name, apiConfig.baseUrl, auth, refresh);
-      return respond(data);
+      return respond(scopeSchemaList(data, apiConfig.scope));
     }
   },
   {
@@ -636,6 +687,7 @@ export function registerDreamFactoryTools(
     // Register prefixed tools for each database API
     for (const apiConfig of dbConfigs) {
       const prefix = sanitizeApiName(apiConfig.name);
+      const isOn = (verb: string): boolean => !disabledTools?.has(verb) && !disabledTools?.has(`${prefix}_${verb}`);
 
       for (const tool of tools) {
         const prefixedName = `${prefix}_${tool.name}`;
@@ -649,7 +701,7 @@ export function registerDreamFactoryTools(
           tool.schema,
           async (params, context) => {
             const auth = getAuth(sessionManager, context.sessionId);
-            return tool.handler(params, context, apiConfig, auth, { prefix, runWith });
+            return tool.handler(params, context, apiConfig, auth, { prefix, runWith, isOn });
           }
         );
       }

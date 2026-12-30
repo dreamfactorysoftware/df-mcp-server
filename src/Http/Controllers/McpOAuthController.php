@@ -7,6 +7,7 @@ use DreamFactory\Core\McpServer\Models\McpOAuthAccessToken;
 use DreamFactory\Core\McpServer\Models\McpOAuthAuthorizationCode;
 use DreamFactory\Core\McpServer\Models\McpOAuthClient;
 use DreamFactory\Core\McpServer\Models\McpServerConfig;
+use DreamFactory\Core\McpServer\Support\SignInRole;
 use DreamFactory\Core\McpServer\Utility\OAuthClientPolicy;
 use DreamFactory\Core\Enums\Verbs;
 use DreamFactory\Core\Utility\JWTUtilities;
@@ -293,7 +294,7 @@ class McpOAuthController extends Controller
             ]);
 
             // User is already authenticated - generate code and redirect immediately
-            $authCode = McpOAuthAuthorizationCode::createCode([
+            $grant = [
                 'client_id' => $clientId,
                 'user_id' => $existingSession['id'],
                 'redirect_uri' => $redirectUri,
@@ -303,7 +304,11 @@ class McpOAuthController extends Controller
                 'df_session_token' => $existingSession['session_token'],
                 'user_email' => $existingSession['email'],
                 'user_name' => $existingSession['name'] ?? $existingSession['first_name'] ?? null,
-            ]);
+            ];
+            if ($choose = $this->roleChoiceUrl($request, $mcpService, $grant, $state)) {
+                return redirect($choose);
+            }
+            $authCode = McpOAuthAuthorizationCode::createCode($grant);
 
             // Build redirect URL back to the client
             $redirectParams = ['code' => $authCode->plainCode];
@@ -475,7 +480,7 @@ class McpOAuthController extends Controller
         }
 
         // Generate authorization code
-        $authCode = McpOAuthAuthorizationCode::createCode([
+        $grant = [
             'client_id' => $clientId,
             'user_id' => $dfSession['id'],
             'redirect_uri' => $redirectUri,
@@ -485,14 +490,20 @@ class McpOAuthController extends Controller
             'df_session_token' => $dfSession['session_token'],
             'user_email' => $dfSession['email'],
             'user_name' => $dfSession['name'] ?? null,
-        ]);
+        ];
+        $pending = empty($state) ? null : cache()->get('mcp_oauth_pending_' . $state);
+        if ($choose = $this->roleChoiceUrl($request, $mcpService, $grant, $pending['state'] ?? null)) {
+            cache()->forget('mcp_oauth_pending_' . $state);
+
+            return redirect($choose);
+        }
+        $authCode = McpOAuthAuthorizationCode::createCode($grant);
 
         // Build redirect URL
         $redirectParams = ['code' => $authCode->plainCode];
         if (!empty($state)) {
             // Get original state from pending authorization
             $pendingKey = 'mcp_oauth_pending_' . $state;
-            $pending = cache()->get($pendingKey);
             if ($pending && !empty($pending['state'])) {
                 $redirectParams['state'] = $pending['state'];
             }
@@ -565,7 +576,7 @@ class McpOAuthController extends Controller
         }
 
         // User is authenticated - generate authorization code
-        $authCode = McpOAuthAuthorizationCode::createCode([
+        $grant = [
             'client_id' => $pending['client_id'],
             'user_id' => $existingSession['id'],
             'redirect_uri' => $pending['redirect_uri'],
@@ -575,10 +586,15 @@ class McpOAuthController extends Controller
             'df_session_token' => $existingSession['session_token'],
             'user_email' => $existingSession['email'],
             'user_name' => $existingSession['name'] ?? $existingSession['first_name'] ?? null,
-        ]);
+        ];
 
         // Clean up pending authorization
         cache()->forget($pendingKey);
+
+        if ($choose = $this->roleChoiceUrl($request, $mcpService, $grant, $pending['state'] ?? null)) {
+            return redirect($choose);
+        }
+        $authCode = McpOAuthAuthorizationCode::createCode($grant);
 
         // Build redirect URL back to the original client
         $redirectParams = ['code' => $authCode->plainCode];
@@ -636,7 +652,7 @@ class McpOAuthController extends Controller
         }
 
         // Generate authorization code
-        $authCode = McpOAuthAuthorizationCode::createCode([
+        $grant = [
             'client_id' => $pending['client_id'],
             'user_id' => $dfSession['id'],
             'redirect_uri' => $pending['redirect_uri'],
@@ -646,10 +662,15 @@ class McpOAuthController extends Controller
             'df_session_token' => $sessionToken,
             'user_email' => $dfSession['email'],
             'user_name' => $dfSession['name'] ?? $dfSession['first_name'] ?? null,
-        ]);
+        ];
 
         // Clean up pending authorization
         cache()->forget($pendingKey);
+
+        if ($choose = $this->roleChoiceUrl($request, $mcpService, $grant, $pending['state'] ?? null)) {
+            return redirect($choose);
+        }
+        $authCode = McpOAuthAuthorizationCode::createCode($grant);
 
         // Build redirect URL back to the original client
         $redirectParams = ['code' => $authCode->plainCode];
@@ -772,7 +793,7 @@ class McpOAuthController extends Controller
         }
 
         // Generate authorization code
-        $authCode = McpOAuthAuthorizationCode::createCode([
+        $grant = [
             'client_id' => $clientId,
             'user_id' => $dfSession['id'],
             'redirect_uri' => $redirectUri,
@@ -782,7 +803,11 @@ class McpOAuthController extends Controller
             'df_session_token' => $sessionToken,
             'user_email' => $dfSession['email'],
             'user_name' => $dfSession['name'] ?? null,
-        ]);
+        ];
+        if ($choose = $this->roleChoiceUrl($request, $mcpService, $grant, $originalState)) {
+            return response()->json(['redirect' => $choose]);
+        }
+        $authCode = McpOAuthAuthorizationCode::createCode($grant);
 
         // Build redirect URL
         $redirectParams = ['code' => $authCode->plainCode];
@@ -794,6 +819,101 @@ class McpOAuthController extends Controller
 
         return response()->json([
             'redirect' => $redirectUrl,
+        ]);
+    }
+
+    /**
+     * The page that asks an administrator what the client may do, when the
+     * service offers that choice (SignInRole) and this person has it; null
+     * otherwise. The sign-in waits for the answer under a one-time ticket.
+     */
+    private function roleChoiceUrl(Request $request, string $mcpService, array $grant, $state): ?string
+    {
+        if (!SignInRole::offered(
+            $request->attributes->get('mcp_service_config'),
+            $request->attributes->get('mcp_service_type')
+        ) || !SignInRole::mayChoose((int) $grant['user_id'])) {
+            return null;
+        }
+
+        $ticket = bin2hex(random_bytes(32));
+        cache()->put(self::ticketKey($ticket), encrypt([
+            'service' => $mcpService,
+            'grant'   => $grant,
+            'state'   => $state,
+        ]), now()->addMinutes(10));
+
+        return $this->getBaseUrl($request) . "/mcp/{$mcpService}/connect-as?ticket={$ticket}";
+    }
+
+    private static function ticketKey(string $ticket): string
+    {
+        return 'mcp_oauth_connect_as_' . hash('sha256', $ticket);
+    }
+
+    /**
+     * Connect as a role or as oneself
+     * GET  /mcp/{service}/connect-as   the question
+     * POST /mcp/{service}/connect-as   the answer: connect_as = app id of the key, or "administrator"
+     */
+    public function connectAs(Request $request, string $mcpService)
+    {
+        $ticket = $request->input('ticket');
+        $answer = $request->isMethod('POST');
+        $key = is_string($ticket) ? self::ticketKey($ticket) : null;
+        // An answer uses the ticket up.
+        $stored = $key === null ? null : ($answer ? cache()->pull($key) : cache()->get($key));
+        $waiting = $stored ? decrypt($stored) : null;
+        if (!$waiting || $waiting['service'] !== $mcpService) {
+            return $this->errorResponse('invalid_request', 'Authorization session expired. Please try again.');
+        }
+
+        $grant = $waiting['grant'];
+        $serviceId = (int) $request->attributes->get('mcp_service_id');
+        if (!SignInRole::mayChoose((int) $grant['user_id'])) {
+            return $this->errorResponse('access_denied', 'This account can no longer choose a role. Please sign in again.');
+        }
+        $choices = SignInRole::choices($serviceId);
+
+        if (!$answer) {
+            $client = McpOAuthClient::findByClientId($grant['client_id']);
+
+            return response()->view('mcp::mcp-sign-in-role', [
+                'action'  => $this->getBaseUrl($request) . "/mcp/{$mcpService}/connect-as",
+                'server'  => $mcpService,
+                'client'  => $client?->registeredNameFor($grant['redirect_uri']) ?? parse_url($grant['redirect_uri'], PHP_URL_HOST),
+                'email'   => $grant['user_email'],
+                'choices' => $choices,
+                'oneself' => SignInRole::ONESELF,
+                'ticket'  => $ticket,
+            ])->withHeaders([
+                'Referrer-Policy' => 'no-referrer',
+                'Cache-Control' => 'no-store',
+                'X-Frame-Options' => 'DENY',
+                'Content-Security-Policy' => "frame-ancestors 'none'",
+            ]);
+        }
+
+        $connectAs = $request->input('connect_as');
+        if ($connectAs !== SignInRole::ONESELF) {
+            $choice = is_string($connectAs) && ctype_digit($connectAs) ? ($choices[(int) $connectAs] ?? null) : null;
+            if ($choice === null) {
+                return $this->errorResponse('invalid_request', 'This role is not available for this server any more. Please try again.');
+            }
+            $grant['role_id'] = $choice['role_id'];
+            $grant['app_id'] = $choice['app_id'];
+        }
+
+        $authCode = McpOAuthAuthorizationCode::createCode($grant);
+        $redirectParams = ['code' => $authCode->plainCode];
+        if (!empty($waiting['state'])) {
+            $redirectParams['state'] = $waiting['state'];
+        }
+
+        return response()->view('mcp::mcp-auth-success', [
+            'redirectUrl' => $this->buildRedirectUrl($grant['redirect_uri'], $redirectParams),
+        ])->withHeaders([
+            'Referrer-Policy' => 'no-referrer',
         ]);
     }
 
@@ -925,6 +1045,8 @@ class McpOAuthController extends Controller
             'user_email' => $authCode->user_email,
             'user_name' => $authCode->user_name,
             'scope' => $authCode->scope ?? 'mcp:tools mcp:resources mcp:prompts',
+            'role_id' => $authCode->role_id,
+            'app_id' => $authCode->app_id,
         ]);
 
         // Consume the authorization code

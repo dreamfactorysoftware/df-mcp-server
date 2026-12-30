@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { DreamFactoryService } from './dreamfactory.service.js';
-import { respond, sanitizeApiName, getAuth, createToolRegistrar } from './tool-utils.js';
+import { scopeSchema } from './table-scope.js';
+import { respond, sanitizeApiName, getAuth, saidOf, createToolRegistrar } from './tool-utils.js';
 import { DB_TOOL_NAMES } from './tools.service.js';
 import { FILE_TOOL_NAMES } from './file-api.tools.js';
 /**
@@ -42,7 +43,7 @@ export function registerApiConnectorTools(server, sessionManager, apiConfigs, di
                 results[api.name] = { success: true, data: tables };
             }
             catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
+                const message = saidOf(error, server);
                 results[api.name] = { success: false, error: message };
             }
         }));
@@ -57,10 +58,10 @@ export function registerApiConnectorTools(server, sessionManager, apiConfigs, di
         await Promise.all(dbConfigs.map(async (api) => {
             try {
                 const schema = await DreamFactoryService.getTableSchema(table_name, api.baseUrl, auth);
-                results[api.name] = { found: true, schema };
+                results[api.name] = { found: true, schema: scopeSchema(schema, api.scope) };
             }
             catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
+                const message = saidOf(error, server);
                 if (message.includes('404') || message.includes('not found')) {
                     results[api.name] = { found: false };
                 }
@@ -84,7 +85,7 @@ export function registerApiConnectorTools(server, sessionManager, apiConfigs, di
                 results[api.name] = { success: true, data: procedures };
             }
             catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
+                const message = saidOf(error, server);
                 results[api.name] = { success: false, error: message };
             }
         }));
@@ -100,7 +101,7 @@ export function registerApiConnectorTools(server, sessionManager, apiConfigs, di
                 results[api.name] = { success: true, data: functions };
             }
             catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
+                const message = saidOf(error, server);
                 results[api.name] = { success: false, error: message };
             }
         }));
@@ -116,7 +117,7 @@ export function registerApiConnectorTools(server, sessionManager, apiConfigs, di
                 results[api.name] = { success: true, data: resources };
             }
             catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
+                const message = saidOf(error, server);
                 results[api.name] = { success: false, error: message };
             }
         }));

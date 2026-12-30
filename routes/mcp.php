@@ -34,6 +34,7 @@ use Illuminate\Support\Facades\Route;
 |   GET  /mcp/{service}/oauth-callback
 |   POST /mcp/{service}/login
 |   POST /mcp/{service}/df-callback
+|   GET/POST /mcp/{service}/connect-as
 |   POST /mcp/{service}/token
 |
 | MCP Protocol (requires Bearer token):
@@ -70,6 +71,8 @@ Route::group(['prefix' => 'mcp', 'middleware' => []], function () {
     Route::post('{mcpService}/df-callback', [McpOAuthController::class, 'dfCallback'])
         ->where('mcpService', '[A-Za-z0-9_\-]+');
     Route::get('{mcpService}/oauth-complete', [McpOAuthController::class, 'oauthComplete'])
+        ->where('mcpService', '[A-Za-z0-9_\-]+');
+    Route::match(['get', 'post'], '{mcpService}/connect-as', [McpOAuthController::class, 'connectAs'])
         ->where('mcpService', '[A-Za-z0-9_\-]+');
     Route::post('{mcpService}/token', [McpOAuthController::class, 'token'])
         ->where('mcpService', '[A-Za-z0-9_\-]+');

@@ -1,4 +1,6 @@
 import { dfHeaders } from './df-headers.js';
+import { BY_TOOL_HEADER, isFinal, RequestFailed } from './refusal.js';
+import { routineBody } from './routine-body.js';
 import { collectRewrites, MASKING_REWRITES_HEADER, rewrittenColumns } from './masking-note.js';
 
 export type DFAuthConfig = {
@@ -233,7 +235,8 @@ export class DreamFactoryService {
     baseUrl: string,
     auth: DFAuthConfig,
     options: Record<string, unknown> = {},
-    rewrites?: Set<string>
+    rewrites?: Set<string>,
+    byTool = false
   ): Promise<unknown> {
     const params = new URLSearchParams();
     const append = (key: string, value?: unknown) => {
@@ -261,7 +264,7 @@ export class DreamFactoryService {
     append('ids', options.ids);
 
     const url = `${baseUrl}/_table/${encodeURIComponent(String(options.table_name ?? ''))}`;
-    return this.request('GET', url, auth, params, undefined, rewrites);
+    return this.request('GET', url, auth, params, undefined, rewrites, byTool ? { [BY_TOOL_HEADER]: '1' } : undefined);
   }
 
   static async createRecords(
@@ -333,7 +336,7 @@ export class DreamFactoryService {
     const params = new URLSearchParams();
     if (wrapper) params.set('wrapper', wrapper);
     if (returns) params.set('returns', returns);
-    return this.request('POST', `${baseUrl}/_proc/${encodeURIComponent(procedureName)}`, auth, params, parameters ?? {});
+    return this.request('POST', `${baseUrl}/_proc/${encodeURIComponent(procedureName)}`, auth, params, routineBody(parameters));
   }
 
   static async getStoredFunctions(baseUrl: string, auth: DFAuthConfig): Promise<unknown> {
@@ -349,7 +352,7 @@ export class DreamFactoryService {
   ): Promise<unknown> {
     const params = new URLSearchParams();
     if (returns) params.set('returns', returns);
-    return this.request('POST', `${baseUrl}/_func/${encodeURIComponent(functionName)}`, auth, params, parameters ?? {});
+    return this.request('POST', `${baseUrl}/_func/${encodeURIComponent(functionName)}`, auth, params, routineBody(parameters));
   }
 
   static async getDatabaseResources(
@@ -363,7 +366,8 @@ export class DreamFactoryService {
   /**
    * Server-side aggregation via DreamFactory's GROUP BY + aggregate fields support.
    * Pushes SUM/COUNT/AVG/MIN/MAX down to the database in a single API call.
-   * Falls back to client-side pagination if the server doesn't support aggregate fields.
+   * Falls back to client-side pagination if the server doesn't support aggregate fields;
+   * a call that was refused, or is about a table that is not there, ends with that answer.
    */
   static async aggregateData(
     baseUrl: string,
@@ -464,7 +468,8 @@ export class DreamFactoryService {
           ? { results, mode: 'server-side', groups: results.length, truncated: true, note: `Showing the first ${groupLimit} groups; more exist. Narrow with a filter or raise limit (max 5000).` }
           : { results, mode: 'server-side', groups: results.length };
       } catch (serverErr) {
-        if (serverErr instanceof AggregateNotCalculated) throw serverErr;
+        // Reading the rows instead is for databases that do not calculate, not for calls that were refused.
+        if (serverErr instanceof AggregateNotCalculated || isFinal(serverErr)) throw serverErr;
         console.warn('[aggregateData] Server-side aggregation failed, falling back to client-side:', serverErr instanceof Error ? serverErr.message : serverErr);
       }
     }
@@ -490,7 +495,7 @@ export class DreamFactoryService {
       if (filter) params.filter = filter;
       if (offset === 0) params.include_count = true;
 
-      const data = await this.getTableData(baseUrl, auth, params, rewrites) as Record<string, unknown>;
+      const data = await this.getTableData(baseUrl, auth, params, rewrites, true) as Record<string, unknown>;
       const rows = (data?.resource ?? []) as Record<string, unknown>[];
       if (totalCount === null && (data?.meta as Record<string, unknown>)?.count !== undefined) {
         totalCount = (data.meta as Record<string, unknown>).count as number;
@@ -644,7 +649,7 @@ export class DreamFactoryService {
     if (!response.ok) {
       const text = await response.text();
       console.error(`[DreamFactoryService.requestRaw] Error response:`, text);
-      throw new Error(text || response.statusText);
+      throw new RequestFailed(text || response.statusText, response.status);
     }
 
     return response;
@@ -656,7 +661,8 @@ export class DreamFactoryService {
     auth: DFAuthConfig,
     params?: URLSearchParams,
     body?: Record<string, unknown> | string,
-    rewrites?: Set<string>
+    rewrites?: Set<string>,
+    more?: Record<string, string>
   ): Promise<unknown> {
     // Require at least one auth method (API-key-only works when the app has a role)
     if (!auth.sessionToken && !auth.apiKey) {
@@ -672,6 +678,7 @@ export class DreamFactoryService {
     const headers: Record<string, string> = {
       Accept: 'application/json',
       ...dfHeaders(auth, target),
+      ...more,
     };
 
     if (body) {
@@ -692,12 +699,14 @@ export class DreamFactoryService {
     if (!response.ok) {
       const text = await response.text();
       console.error(`[DreamFactoryService.request] Error response:`, text);
-      throw new Error(text || response.statusText);
+      throw new RequestFailed(text || response.statusText, response.status);
     }
 
     if (rewrites) collectRewrites(response.headers.get(MASKING_REWRITES_HEADER), rewrites);
 
-    return response.json();
+    // A function that gives null answers 200 without a body.
+    const text = await response.text();
+    return text.trim() === '' ? null : JSON.parse(text);
   }
 }
 

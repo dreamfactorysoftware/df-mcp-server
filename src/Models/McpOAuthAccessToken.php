@@ -28,12 +28,16 @@ class McpOAuthAccessToken extends Model
         'user_email',
         'user_name',
         'scope',
+        'role_id',
+        'app_id',
         'expires_at',
         'refresh_token_expires_at',
     ];
 
     protected $casts = [
         'user_id' => 'integer',
+        'role_id' => 'integer',
+        'app_id' => 'integer',
         'df_session_token' => EncryptedSessionToken::class,
         'expires_at' => 'datetime',
         'refresh_token_expires_at' => 'datetime',
@@ -82,7 +86,10 @@ class McpOAuthAccessToken extends Model
             'scope' => $data['scope'] ?? null,
             'expires_at' => Carbon::now()->addHours(self::ACCESS_TOKEN_LIFETIME_HOURS),
             'refresh_token_expires_at' => Carbon::now()->addDays(self::REFRESH_TOKEN_LIFETIME_DAYS),
-        ]);
+        ] + array_filter(
+            // Only for a sign-in with a role (SignInRole).
+            ['role_id' => $data['role_id'] ?? null, 'app_id' => $data['app_id'] ?? null]
+        ));
         $token->plainAccessToken = $accessToken;
         $token->plainRefreshToken = $refreshToken;
 

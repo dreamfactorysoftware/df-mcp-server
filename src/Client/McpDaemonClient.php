@@ -20,6 +20,8 @@ class McpDaemonClient
     private int $timeout;
     /** @var array<string, array{secret: string[], maps: string[]}>|null sent as _mcpSecretFields on POSTs */
     private ?array $secretFields = null;
+    /** @var array{origin: string, interface: string}|null sent as _mcpPlace on POSTs */
+    private ?array $place = null;
 
     public function __construct(?string $daemonUrl = null)
     {
@@ -42,6 +44,61 @@ class McpDaemonClient
         return $this;
     }
 
+    /**
+     * Send the address people reach this server at with every POST envelope, as `_mcpPlace`. The daemon calls the
+     * server under an internal address, which is of no use in an answer.
+     *
+     * @param string $origin of the call that is running, for a server whose address nobody entered
+     */
+    public function withPlace(string $origin): self
+    {
+        $place = \DreamFactory\Core\System\Components\ServerPlace::class;
+        $known = class_exists($place) ? $place::origin() : null;
+        $this->place = [
+            'origin' => $known ?? $origin,
+            'interface' => ($known !== null && method_exists($place, 'page') ? $place::page('') : null) ?? $origin . '/dreamfactory/dist/#/',
+        ];
+
+        return $this;
+    }
+
+    /**
+     * The trace id for the daemon. For a test made in the admin interface it carries the mark by which the server
+     * knows the data calls of the tool as tests too; the request log has the id without it.
+     */
+    private static function traceId(): string
+    {
+        $trace = \DreamFactory\Core\Utility\TraceId::class;
+
+        return method_exists($trace, 'forward') ? $trace::forward() : $trace::get();
+    }
+
+    /**
+     * Whether a preview is for an agent: by its key, or, where only a role is known, whether an agent has that role.
+     */
+    public static function isForAgent(?int $appId, ?int $roleId): bool
+    {
+        $agent = \DreamFactory\Core\Agents\Models\Agent::class;
+        try {
+            return $appId !== null
+                ? self::isAgentKey(\DreamFactory\Core\Models\App::getApiKeyByAppId($appId))
+                : $roleId !== null && class_exists($agent) && $agent::whereRoleId($roleId)->exists();
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /** Whether this is the key of an agent: only agents are offered the tool request_access. */
+    private static function isAgentKey(?string $apiKey): bool
+    {
+        $agent = \DreamFactory\Core\Agents\Models\Agent::class;
+        try {
+            return !empty($apiKey) && class_exists($agent) && $agent::whereApiKey($apiKey)->exists();
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
     /** The POST envelope sent to the daemon. */
     private function envelope(mixed $payload, array $config, array $availableServices): object
     {
@@ -52,6 +109,9 @@ class McpDaemonClient
         ];
         if ($this->secretFields) {
             $envelope->_mcpSecretFields = $this->secretFields;
+        }
+        if ($this->place) {
+            $envelope->_mcpPlace = $this->place;
         }
 
         return $envelope;
@@ -77,7 +137,7 @@ class McpDaemonClient
                 'Accept' => 'application/json, text/event-stream',
                 // Platform trace id: the daemon re-attaches this to its DF REST
                 // sub-calls so all rows of one MCP action join on one id.
-                \DreamFactory\Core\Utility\TraceId::HEADER => \DreamFactory\Core\Utility\TraceId::get(),
+                \DreamFactory\Core\Utility\TraceId::HEADER => self::traceId(),
             ];
             $headers += self::internalKeyHeader();
             $headers += self::clientNameHeader($authResult);
@@ -114,6 +174,8 @@ class McpDaemonClient
                 }
             }
 
+            $config['caller_is_agent'] = self::isAgentKey($headers['X-DreamFactory-API-Key'] ?? null);
+
             // Copy relevant headers from original request
             foreach ($request->headers->all() as $key => $values) {
                 $lowerKey = strtolower($key);
@@ -143,6 +205,8 @@ class McpDaemonClient
                 // For non-POST requests, pass config via headers (these are smaller
                 // requests like session resumption that don't carry disabled_tools).
                 $headers['X-Mcp-Config'] = json_encode($config);
+                // The role's rules are for tool calls, which are POSTs; a header has little room.
+                $availableServices = array_map(static fn (array $s): array => array_diff_key($s, ['access' => true]), $availableServices);
                 // Always send the list, including [] — an omitted header makes
                 // the daemon fall back to GET /system/service and undo scoping.
                 $headers['X-Mcp-Available-Services'] = json_encode(array_values($availableServices));
@@ -283,7 +347,7 @@ class McpDaemonClient
             'Accept'                       => 'application/json, text/event-stream',
         ];
         $headers += self::internalKeyHeader();
-        $headers[\DreamFactory\Core\Utility\TraceId::HEADER] = \DreamFactory\Core\Utility\TraceId::get();
+        $headers[\DreamFactory\Core\Utility\TraceId::HEADER] = self::traceId();
         // Request statistics: keep the origin of the internal call that reached
         // this bridge (e.g. an AI chat turn), else label the callbacks as MCP.
         $headers += RequestStatistics::hopHeaders(RequestStatistics::currentOrigin() ?? 'mcp', $baseUrl, $mcpServiceId);
@@ -293,6 +357,8 @@ class McpDaemonClient
                 $headers['X-DreamFactory-API-Key'] = $apiKey;
             }
         }
+
+        $config['caller_is_agent'] = self::isAgentKey($headers['X-DreamFactory-API-Key'] ?? null);
 
         // Standard MCP handshake: initialize -> notifications/initialized ->
         // the caller's real request, threading the minted session id.
@@ -393,6 +459,7 @@ class McpDaemonClient
      * @param array<string, mixed> $config
      * @param array<int, array<string, mixed>> $availableServices
      * @param array<string, mixed> $semantics approved catalog per database service, as the role sees it (semantic_catalog and semantic_tools)
+     * @param bool $details each tool also with its argument schema and its size
      * @return array<string, mixed> the daemon's preview, or ['error' => string, 'status' => int]
      */
     public function catalogPreview(
@@ -401,7 +468,8 @@ class McpDaemonClient
         array $availableServices,
         string $clientName,
         ?string $lazyMode = null,
-        array $semantics = []
+        array $semantics = [],
+        bool $details = false
     ): array {
         $body = [
             'serviceName'           => $mcpService,
@@ -414,6 +482,9 @@ class McpDaemonClient
         }
         if ($semantics !== []) {
             $body['_mcpSemantics'] = $semantics;
+        }
+        if ($details) {
+            $body['details'] = true;
         }
 
         try {
@@ -445,7 +516,25 @@ class McpDaemonClient
             ];
         }
 
-        return $decoded;
+        return $details ? self::withSchemasAsSent($decoded, (string) $response->getBody()) : $decoded;
+    }
+
+    /**
+     * The argument schemas as objects: an empty `properties` of a tool without
+     * arguments stays `{}` in the answer and does not become a list.
+     */
+    public static function withSchemasAsSent(array $preview, string $json): array
+    {
+        $sent = json_decode($json);
+        foreach (['tools', 'facade_tools'] as $list) {
+            foreach ($preview[$list] ?? [] as $i => $tool) {
+                if (isset($tool['inputSchema'])) {
+                    $preview[$list][$i]['inputSchema'] = $sent->{$list}[$i]->inputSchema;
+                }
+            }
+        }
+
+        return $preview;
     }
 
     /**

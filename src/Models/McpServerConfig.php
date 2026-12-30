@@ -26,6 +26,7 @@ class McpServerConfig extends BaseServiceConfigModel
         'auto_oauth_service',
         'allow_api_key_auth',
         'require_role_access',
+        'sign_in_role_choice',
         'disabled_tools',
         'lazy_mode',
         'exposed_services',
@@ -35,6 +36,7 @@ class McpServerConfig extends BaseServiceConfigModel
         'semantic_tools',
         'semantic_catalog',
         'compact_results',
+        'drafts_only',
     ];
 
     protected $casts = [
@@ -42,6 +44,7 @@ class McpServerConfig extends BaseServiceConfigModel
         'app_id' => 'integer',
         'allow_api_key_auth' => 'boolean',
         'require_role_access' => 'boolean',
+        'sign_in_role_choice' => 'boolean',
         'disabled_tools' => 'array',
         'exposed_services' => 'array',
         'scope_tools' => 'boolean',
@@ -49,6 +52,7 @@ class McpServerConfig extends BaseServiceConfigModel
         'semantic_tools' => 'boolean',
         'semantic_catalog' => 'boolean',
         'compact_results' => 'boolean',
+        'drafts_only' => 'boolean',
         'redirect_uris' => 'array',
     ];
 
@@ -63,6 +67,8 @@ class McpServerConfig extends BaseServiceConfigModel
         // checkbox cannot represent "unset", so this stays API-only. Admins
         // pick backends via Exposed Services.
         'scope_tools',
+        // Drafts are what the System API MCP server makes.
+        'drafts_only',
     ];
 
     /**
@@ -351,6 +357,18 @@ class McpServerConfig extends BaseServiceConfigModel
                 $schema['type'] = 'boolean';
                 $schema['default'] = true;
                 break;
+            case 'sign_in_role_choice':
+                $schema['label'] = 'Administrators Choose a Role';
+                $schema['description'] = 'Off (default): an administrator who signs in from an AI client connects with everything they may do themselves. On: after signing in they are asked whether the client gets one of the roles with access to this server, or all of their own rights. A role is offered with each active key that carries it; calls then run on that key, and the request log keeps the name of the administrator. Users who are not administrators are not asked: they always connect with their own role.';
+                $schema['type'] = 'boolean';
+                $schema['default'] = false;
+                break;
+            case 'drafts_only':
+                $schema['label'] = 'Drafts only';
+                $schema['description'] = 'Off (default): what an AI client sets up through this server is live at once. On: the AI client can look and prepare, and nothing changes until a person does it. A prepared access is a draft with an address in this interface, where an administrator checks it and makes it live. It applies from the next call on, also to clients that are connected.';
+                $schema['type'] = 'boolean';
+                $schema['default'] = false;
+                break;
             case 'allow_writes':
                 $schema['label'] = 'Allow writes';
                 $schema['description'] = 'On (default): tools can create, update and delete records and files and call stored procedures/functions, subject to the role. Off: this MCP server is read-only — the write tools are not offered to clients at all, regardless of role or per-tool settings. Clients must reconnect to pick up a change.';
@@ -365,13 +383,13 @@ class McpServerConfig extends BaseServiceConfigModel
                 break;
             case 'semantic_catalog':
                 $schema['label'] = 'Semantic catalog';
-                $schema['description'] = 'Off (default): tools and instructions are exactly as without a semantic catalog. On: clients get a get_semantics tool (approved business definitions, metrics and verified queries from the df-semantic catalog) and are told to call it first; get_data_model returns the enriched model with recorded column meanings and drops query templates the catalog supersedes; aggregate results use the requested aliases. Semantic tools are offered only while this is on. Servers without df-semantic answer get_semantics with a short "no catalog" note. Clients must reconnect to pick up a change.';
+                $schema['description'] = 'Off (default): tools and instructions are exactly as without a semantic catalog. On: clients get a get_semantics tool (approved business definitions, metrics and verified queries from the df-semantic catalog) and are told to call it first; get_data_model returns the enriched model with recorded column meanings and drops query templates the catalog supersedes; get_table_schema and get_table_fields carry the approved meanings of the table, and get_table_schema leaves out keys without a value; aggregate results use the requested aliases. Semantic tools are offered only while this is on. Servers without df-semantic answer get_semantics with a short "no catalog" note. Clients must reconnect to pick up a change.';
                 $schema['type'] = 'boolean';
                 $schema['default'] = false;
                 break;
             case 'compact_results':
                 $schema['label'] = 'Compact results';
-                $schema['description'] = 'Off (default): tool results are pretty-printed JSON and reads return what DreamFactory returns. On: results are compact JSON (about a third fewer tokens); get_table_data returns 50 rows with a count unless a limit is given; grouped aggregates return 100 groups unless a limit is given (max 5000); get_data_model answers with an index above 12 tables and trims samples and long enumerations (tables, samples and detail arguments ask for more). Clients must reconnect to pick up a change.';
+                $schema['description'] = 'Off (default): tool results are pretty-printed JSON and reads return what DreamFactory returns. On: results are compact JSON (about a third fewer tokens); get_table_data returns 50 rows with a count unless a limit is given; grouped aggregates return 100 groups unless a limit is given (max 5000); get_data_model answers with an index above 12 tables and trims samples and long enumerations (tables, samples and detail arguments ask for more); get_table_schema leaves out keys without a value. Clients must reconnect to pick up a change.';
                 $schema['type'] = 'boolean';
                 $schema['default'] = false;
                 break;

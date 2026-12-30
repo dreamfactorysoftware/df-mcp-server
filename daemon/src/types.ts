@@ -1,3 +1,5 @@
+import type { TableScope } from './services/table-scope.js';
+
 export type ServiceCategory = 'database' | 'file';
 
 /**
@@ -15,6 +17,7 @@ export type ApiConfig = {
   category: ServiceCategory;
   type: string; // The specific service type (e.g., 'sqlite', 'local_file')
   label?: string; // Admin-facing label; accepted as an alias for `service` in merged mode
+  scope?: TableScope; // What the caller's role reads of it; absent for an administrator
 };
 
 export type CustomToolParameter = {

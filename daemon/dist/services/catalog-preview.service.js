@@ -28,7 +28,7 @@ export async function previewCatalog(input) {
         : [];
     const semanticNames = semanticToolNames(semanticRunnables, apiConfigs, config.toolStyle);
     const semantic = new Map(semanticRunnables.map((r, i) => [semanticNames[i], r.service]));
-    const server = createServer(serviceName, apiConfigs, new SessionService(), config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites, { semanticRunnables, semanticCatalog: config.semanticCatalog, compactResults: config.compactResults });
+    const server = createServer(serviceName, apiConfigs, new SessionService(), config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites, { semanticRunnables, semanticCatalog: config.semanticCatalog, compactResults: config.compactResults, callerIsAgent: config.callerIsAgent });
     const client = new Client({
         name: typeof input.clientName === 'string' && input.clientName !== '' ? input.clientName : 'df-admin-preview',
         version: '0'
@@ -45,18 +45,36 @@ export async function previewCatalog(input) {
             ? await lazy.catalogTools()
             : { tools: advertised, bytes: JSON.stringify({ tools: advertised }).length };
         const custom = new Map((config.customTools ?? []).map(t => [t.name, t]));
+        const summary = (tools) => {
+            const summaries = tools.map(t => classify(t, apiConfigs, custom, semantic));
+            if (input.details !== true)
+                return summaries;
+            const details = detailsOf(tools);
+            return summaries.map((s, i) => ({ ...s, ...details[i] }));
+        };
         return {
-            tools: catalog.tools.map(t => classify(t, apiConfigs, custom, semantic)),
+            tools: summary(catalog.tools),
             count: catalog.tools.length,
             bytes: catalog.bytes,
             lazy: decision,
-            facade: decision === 'lazy' ? advertised.map(t => t.name) : []
+            facade: decision === 'lazy' ? advertised.map(t => t.name) : [],
+            ...(input.details === true && decision === 'lazy' ? { facade_tools: summary(advertised) } : {})
         };
     }
     finally {
         await client.close().catch(() => undefined);
         await server.close().catch(() => undefined);
     }
+}
+export function detailsOf(tools) {
+    const sizes = tools.map(t => JSON.stringify(t).length);
+    const total = sizes.reduce((sum, size) => sum + size, 0);
+    return tools.map((t, i) => ({
+        inputSchema: t.inputSchema ?? { type: 'object' },
+        bytes: sizes[i],
+        tokens: Math.round(sizes[i] / 4),
+        share: Math.round((sizes[i] / total) * 10_000) / 10_000
+    }));
 }
 const readOnly = (t, verb) => t.annotations?.readOnlyHint ?? annotationsFor(verb ?? t.name).readOnlyHint === true;
 function classify(t, apiConfigs, custom, semantic) {

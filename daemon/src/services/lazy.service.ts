@@ -4,7 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, type ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { normalizeObjectSchema } from '@modelcontextprotocol/sdk/server/zod-compat.js';
-import { type ToolResponse, respond, respondError, handleError } from './tool-utils.js';
+import { type ToolResponse, respond, respondError, handleError, canAskForAccess } from './tool-utils.js';
 import { ledgerSet, ledgerBump } from './ledger.js';
 import { type ArgSpec, annotationsFor, normalizeArgs, registerArgSpec, specFor } from './args.js';
 
@@ -406,7 +406,7 @@ export class LazyState {
     try {
       return this.finish(name, await t.handler(parsed.data, context), true);
     } catch (error) {
-      return this.finish(name, respondError(handleError(error, name)), true);
+      return this.finish(name, respondError(handleError(error, name, canAskForAccess(this.server))), true);
     }
   }
 }
@@ -440,7 +440,7 @@ export function installLazyFacade(server: McpServer, state: LazyState): void {
       try {
         return await handler(params ?? {}, ctx ?? {});
       } catch (error) {
-        return respondError(handleError(error, name));
+        return respondError(handleError(error, name, canAskForAccess(server)));
       }
     });
   };

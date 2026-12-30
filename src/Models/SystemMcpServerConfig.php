@@ -35,6 +35,8 @@ class SystemMcpServerConfig extends McpServerConfig
         'semantic_tools',
         'semantic_catalog',
         'compact_results',
+        // Its tools are the System API, which is not divided by data roles.
+        'sign_in_role_choice',
     ];
 
     /**

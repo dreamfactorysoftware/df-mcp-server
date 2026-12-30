@@ -201,9 +201,28 @@ Each MCP service has an **Allow writes** switch (`allow_writes`, default on). Tu
 
 Clients must reconnect to pick up a change. The switch is hidden for `system_mcp` services, whose daemon has no DB/file write verbs.
 
-#### Role denials are permission errors
+### Tools that are switched off
 
-When DreamFactory refuses a tool call because the session's role lacks access (a `403`, or the `401 "User is not authenticated"` df-core returns for a key-only role with no access), the tool result is `isError: true` with a message starting `Permission Error: the session's role may not <tool>` and a note that re-authenticating will not help. It is never reported as an authentication error, so the model does not waste turns retrying login.
+Single tools can be switched off on the Tools tab of a service (`disabled_tools`). What a client reads then names only the tools
+it has: descriptions of tools and of their arguments, the instructions of the server and the example calls in `get_data_model`
+leave the others out. With every tool on, all texts are as written. Descriptions of custom tools are never changed.
+
+The example of a date filter in `get_data_model` uses years from the sample rows of that column. Where the samples have no
+readable date there is none, and without samples its note says that the dates are only an example.
+
+#### Refused calls
+
+When DreamFactory refuses a tool call because the role does not cover it (a `403`, or the `401` a key without a session gets), the tool result is `isError: true` and says what an agent can do about it:
+
+```
+Not allowed: payroll. Do not retry. To ask an administrator, call request_access.
+```
+
+For anything but reading, the method stands before the name (`Not allowed: DELETE on payroll.`). The last sentence is there only where the tool `request_access` is on. That tool answers only the keys of agents; any other caller reads `To get access, tell the person you work for: an administrator can allow it.` instead. A refusal for another reason keeps that reason (`Not allowed. Do not retry. DreamFactory said: ...`). It is never reported as an authentication error, so the model does not waste turns retrying login, and advice that is meant for people, such as sending a session token along, is left out.
+
+#### Totals a database does not calculate
+
+`aggregate_data` lets the database calculate. Where that is not supported, the tool reads the rows (up to 100,000) and calculates itself; the result says `mode: client-side-fallback`, and these reads carry the header `X-DreamFactory-By-Tool: 1`, which the request log of df-agents shows as `by_tool`. A call that was refused (401, 403), is over a limit (429) or is about a table that is not there ends with that answer; no rows are read.
 
 ### Previewing a role's tool catalog (admin)
 
@@ -231,6 +250,57 @@ The response carries the catalog and the role's per-backend verbs, so the UI can
 ```
 
 `tools` is the full callable catalog (facade tools excluded); `bytes` is its serialized `tools/list` size, the number `lazy_mode: auto` compares against the threshold; `lazy` is the decision for that client (`lazy`, `direct` or `passthrough`), and when it is `lazy`, `facade` lists what the client actually sees instead of the catalog (the facade plus this service's hot tools). `category` is `database`, `file`, `custom`, or `global`; `write` marks tools that need more than `GET` on their backend, so a `write` tool on a backend whose `verbs` lack `POST`/`PUT`/`PATCH`/`DELETE` will be advertised but rejected when called. `verbs` is the union over every role row for that backend, at any component; `component_scoped` is true when the role has no service-wide row for it, and `components` then lists the component patterns the grant is limited to (calls outside them are rejected even though the verb is listed).
+
+#### What a planned change does to the list
+
+The same call says what turning on the semantic switches or approving definitions will change, before it is done. Nothing is stored:
+
+```
+GET /_internal/ai/mcp-catalog?service=<name|id>&role_id=<id>&approve=12,15       # entry ids of the semantic catalog
+    [&semantic_catalog=true] [&semantic_tools=true]
+```
+
+(`administrator=true` works here in place of a role, too.) With any of the three, the answer (which still describes the present) also has `planned`: `{"count": 7, "added": ["metric_total_lent"], "removed": []}`. Without them it is as above. `approve` needs a df-semantic that can preview.
+
+#### The tools as the client's model reads them
+
+`&details=true` adds to each tool its `inputSchema` as `tools/list` sends it, and what it costs on every turn: `bytes` (its entry in `tools/list`), `tokens` (an estimate at 4 bytes a token) and `share` (its part of all listed tools, 0 to 1). `description` is always the full text. When `lazy` is `lazy`, `facade_tools` has the same for the tools in `facade`.
+
+#### What an administrator gets
+
+An administrator who signs in from an AI client reads every table of the exposed databases, whatever the roles for the server may read. `&administrator=true` says so in numbers, next to the role or, without `role_id` and `app_id`, on its own (`role` is then `null` and the tool list is the administrator's):
+
+```json
+"administrator": {
+  "table_count": 4, "writes": false, "asked_for_role": false,
+  "backends": [{"name": "lending", "table_count": 4, "tables": ["borrower", "branch", "loan", "payment"],
+                "beyond_role_count": 1, "beyond_role": ["borrower"]}]
+}
+```
+
+`beyond_role` has the tables the previewed role may not read; it is there only with a role. `writes` is the server's `allow_writes`, `asked_for_role` its `sign_in_role_choice`. Up to 500 names are listed per database, the counts are complete, and a database whose tables cannot be listed now has `null`.
+
+#### Before the server exists
+
+With `exposed_services` in place of `service`, the call answers for a server that is about to be created (`service` is `null`). Nothing is stored:
+
+```
+GET /_internal/ai/mcp-catalog?exposed_services=lending,crm&administrator=true
+    [&allow_writes=false] [&tool_style=merged|prefixed] [&disabled_tools=search,fetch]
+    [&semantic_catalog=true] [&semantic_tools=true] [&compact_results=true] [&sign_in_role_choice=true]
+```
+
+Every answer has `approved_meanings`: how many approved entries the semantic catalog has for each database behind the server (`total`, `databases` with `name` and `count`), and in `new_servers.semantic_catalog` whether a new server is best created with `semantic_catalog` on, which is so as soon as there is one. Servers that exist keep their setting.
+
+What is not said is as in a newly created server. The semantic parameters describe the server here, so there is no `planned`.
+
+### Schema answers
+
+`get_table_schema`, `get_table_fields`, `get_table_relationships`, `get_data_model`, `get_api_spec`, `all_find_table` and rows read with `include_schema` name the tables the caller's role reads. Columns and fields stay; references, relationships and query templates that lead to other tables are left out. Administrators get every answer as DreamFactory gives it.
+
+With `semantic_catalog` on, `get_table_schema` and `get_table_fields` also carry what the approved catalog says about the table: `meaning` and `value_meanings` on a column, and `business_terms` for terms that are a filter or are about the whole table. The catalog is read at the same time as the schema and kept for 30 seconds; when it cannot be read, the schema is answered without it. With `semantic_catalog` or `compact_results` on, `get_table_schema` leaves out keys without a value.
+
+A refused call names the table: `Not allowed: payroll. Do not retry.`
 
 ### Authentication
 
@@ -261,6 +331,16 @@ do once connected; the switch only decides who may connect.
 
 Regression test: `tests/integration/role-access-itest.sh`.
 
+#### Signing in with a role (per-service opt-in)
+
+An administrator who connects an AI client gives it everything they may do themselves. With **Administrators Choose a Role** (`sign_in_role_choice`, default off) on, they are asked after signing in whether the client gets one of the roles of this server or all of their own rights.
+
+- Offered are the active API keys whose role is active and has a grant on this MCP service (as with **Require Role Access**).
+- With a role chosen, every call runs on the key that carries it, as for a client that sends that key. The administrator's own session is not used for the call; the request log keeps their name next to the role and the key.
+- The sign-in ends when the administrator's session ends or they stop being an administrator, when the key or the role is stopped or deleted, and when the key gets another role. The client then signs in again.
+- Asked are administrators without a role of their own. Everyone else connects with the role they have, without a question.
+- Existing sign-ins and services with the switch off are not changed. The switch is not offered for `system_mcp` services.
+
 #### API key authentication (per-service opt-in)
 
 Each MCP service can additionally accept a static DreamFactory API key by enabling **Allow API Key Authentication** (`allow_api_key_auth`, default off) in its config. When enabled, clients may send:
@@ -276,6 +356,7 @@ Rules:
 - With the flag off (the default), behavior is exactly as before: requests without a Bearer token get `401` with OAuth discovery info.
 - Key-only requests run under the key app's role (same as API-key-only calls to the REST API). Key + session-token requests use the token's user identity on top of the app context.
 - API-key-authenticated calls are recorded in the `mcp_request_log` audit table like OAuth calls (with the app/role attribution and no OAuth client).
+- `client_name` in `mcp_request_log` is the name the client gives itself at `initialize` (`clientInfo.title`, else `clientInfo.name`) where the daemon opens sessions, as `system_mcp` does. Without sessions it is the registered name of the OAuth client, else the name of the app of the key.
 - The flag applies to `system_mcp` ([System API MCP Server](#system-api-mcp-server)) services too — the config model is shared, so an admin can opt a System API MCP endpoint into key auth the same way. It stays OAuth-only until then (the flag defaults off), and a key-authenticated session's role gates the System API calls the daemon makes exactly as it gates them through the REST API.
 
 Example key-only call:
@@ -304,6 +385,15 @@ front door, same `POST /api/v2/{service}/rpc` session-token bridge, same audit l
 [`df-system-mcp-server`](https://github.com/dreamfactorysoftware/df-system-mcp-server),
 instead of the bundled data daemon. Like the data daemon it normally runs on the DreamFactory
 host; it can also run as a separate container. Custom tools are not supported on the system server.
+
+**Drafts only.** With `drafts_only` in the config of a `system_mcp` service (default `false`), an AI
+client looks and prepares, and a person makes the changes: every tool that would change something
+is refused, and access prepared with `draft_access` gets an address in the admin interface, where an
+administrator checks it and makes it live. The setting is sent with every request, so it also applies
+to clients that are connected. Run the migrations after the update.
+
+The proxy tells the daemon the address people reach this server at (`_mcpPlace` in the envelope:
+`origin` and `interface`), for the links in its answers.
 
 ### Environment variables
 
