@@ -395,11 +395,14 @@ export function createLazyState(server, service, mode) {
     states.set(server, state);
     return state;
 }
-export const LAZY_INSTRUCTIONS = [
+/** `prefix` is the API name in front of each tool; none where the tools are shared by all APIs. */
+export const lazyInstructions = (prefix) => [
     '',
     '## Lazy tool loading',
     'If the tool list shows `search_tools`, `describe_tool`, `call_tool` and `fetch_more`, the full catalog is hidden to save context.',
-    'Run any catalog tool with `call_tool(name, arguments)` — e.g. `call_tool("{prefix}_get_data_model", {})` — where `{prefix}` is the API name shown above.',
+    prefix === undefined
+        ? 'Run any catalog tool with `call_tool(name, arguments)`, e.g. `call_tool("get_data_model", {})`.'
+        : `Run any catalog tool with \`call_tool(name, arguments)\` — e.g. \`call_tool("${prefix}_get_data_model", {})\` — where \`${prefix}\` is the API name shown above.`,
     'Use `search_tools(query)` to find a tool and `describe_tool(name)` for its argument schema; a wrong call returns the schema with the error.',
     'Long results are paged: the first page carries a handle, `fetch_more(handle, offset)` returns the rest. Tools listed next to the facade were used recently and can be called directly.'
 ].join('\n');

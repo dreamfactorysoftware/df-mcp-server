@@ -211,6 +211,11 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
             '_internal/ai/mcp-catalog',
             [InternalMcpCatalogController::class, 'preview']
         );
+        // The same question with a text that is too long for an address.
+        Route::middleware('df.auth_check')->post(
+            '_internal/ai/mcp-catalog',
+            [InternalMcpCatalogController::class, 'preview']
+        );
     }
 
     /**

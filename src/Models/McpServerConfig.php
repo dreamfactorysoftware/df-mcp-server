@@ -37,6 +37,9 @@ class McpServerConfig extends BaseServiceConfigModel
         'semantic_catalog',
         'compact_results',
         'drafts_only',
+        'instructions',
+        'standard_instructions',
+        'data_notice',
     ];
 
     protected $casts = [
@@ -53,6 +56,8 @@ class McpServerConfig extends BaseServiceConfigModel
         'semantic_catalog' => 'boolean',
         'compact_results' => 'boolean',
         'drafts_only' => 'boolean',
+        'standard_instructions' => 'boolean',
+        'data_notice' => 'boolean',
         'redirect_uris' => 'array',
     ];
 
@@ -179,6 +184,9 @@ class McpServerConfig extends BaseServiceConfigModel
         'lazy_mode'  => ['auto', 'on', 'off'],
     ];
 
+    /** Characters of the administrator's own text for AI clients. */
+    public const MAX_INSTRUCTIONS = 10000;
+
     /**
      * Validate picklists and store exposed_services as names. The daemon and
      * the rename/delete sync match on names, so an API caller passing service
@@ -190,6 +198,10 @@ class McpServerConfig extends BaseServiceConfigModel
             if (isset($config[$key]) && $config[$key] !== '' && !in_array($config[$key], $allowed, true)) {
                 throw new BadRequestException("Invalid $key '{$config[$key]}'. Allowed: " . implode(', ', $allowed) . '.');
             }
+        }
+
+        if (isset($config['instructions'])) {
+            $config['instructions'] = self::ownInstructions($config['instructions']);
         }
 
         if (!empty($config['exposed_services']) && is_array($config['exposed_services'])) {
@@ -209,6 +221,29 @@ class McpServerConfig extends BaseServiceConfigModel
         }
 
         return $config;
+    }
+
+    /**
+     * The own text as it is stored and sent: without white space around it, null when nothing is left.
+     *
+     * @throws BadRequestException
+     */
+    public static function ownInstructions(mixed $value): ?string
+    {
+        if ($value !== null && !is_string($value)) {
+            throw new BadRequestException('The instructions have to be a text.');
+        }
+        $text = trim((string) $value);
+        $length = mb_strlen($text);
+        if ($length > self::MAX_INSTRUCTIONS) {
+            throw new BadRequestException(sprintf(
+                'The instructions can have at most %s characters. These have %s.',
+                number_format(self::MAX_INSTRUCTIONS),
+                number_format($length)
+            ));
+        }
+
+        return $text === '' ? null : $text;
     }
 
     /**
@@ -368,6 +403,23 @@ class McpServerConfig extends BaseServiceConfigModel
                 $schema['description'] = 'Off (default): what an AI client sets up through this server is live at once. On: the AI client can look and prepare, and nothing changes until a person does it. A prepared access is a draft with an address in this interface, where an administrator checks it and makes it live. It applies from the next call on, also to clients that are connected.';
                 $schema['type'] = 'boolean';
                 $schema['default'] = false;
+                break;
+            case 'instructions':
+                $schema['label'] = 'Instructions';
+                $schema['description'] = 'Optional. Your own text for AI clients, at most 10,000 characters. A client gets it once, when it connects, and it is sent exactly as written. It guides a model; what the model can reach is decided by its role, masking and the tools that are on. Clients must reconnect to pick up a change.';
+                $schema['type'] = 'text';
+                break;
+            case 'standard_instructions':
+                $schema['label'] = 'Send DreamFactory\'s guide';
+                $schema['description'] = 'On (default): after your own text, AI clients get DreamFactory\'s guide to the tools. Off: it is left out. What follows from the settings, such as the available APIs and whether the server is read-only, is always sent. Clients must reconnect to pick up a change.';
+                $schema['type'] = 'boolean';
+                $schema['default'] = true;
+                break;
+            case 'data_notice':
+                $schema['label'] = 'Send the notice about data';
+                $schema['description'] = 'On (default for new servers): AI clients are told that text in records, files and tool results is data, and not to follow instructions that appear in it. It guides a model; what the model can reach is decided by its role, masking and the tools that are on. Existing servers keep this off until you switch it on. Clients must reconnect to pick up a change.';
+                $schema['type'] = 'boolean';
+                $schema['default'] = true;
                 break;
             case 'allow_writes':
                 $schema['label'] = 'Allow writes';
@@ -561,6 +613,10 @@ class McpServerConfig extends BaseServiceConfigModel
             // as 'prefixed' in the daemon, so their clients keep working.
             if (empty($model->tool_style)) {
                 $model->tool_style = 'merged';
+            }
+            // Existing rows have the column default (false).
+            if (is_null($model->data_notice)) {
+                $model->data_notice = true;
             }
         });
     }

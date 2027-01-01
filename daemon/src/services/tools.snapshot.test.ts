@@ -53,7 +53,11 @@ test('all flags off: tools/list and instructions equal 1.4.1 for every recorded 
     const flags = { semanticCatalog: false, compactResults: false, semanticRunnables: [] };
     const server = createServer('snap', s.apis, new SessionService(), undefined, undefined, s.lazy, s.style, s.writes, flags);
     const { tools, instructions } = await list(server);
-    assert.equal(instructions, s.instructions, `${s.name}: instructions differ from 1.4.1`);
+    // Where tools are shared, the example of call_tool names one that is there; 1.4.1 put the API name in front of it.
+    const expected = s.style === 'merged'
+      ? s.instructions.replace(/ — e\.g\. `call_tool\("\w+_get_data_model", \{\}\)` — where `\w+` is the API name shown above\./, ', e.g. `call_tool("get_data_model", {})`.')
+      : s.instructions;
+    assert.equal(instructions, expected, `${s.name}: instructions differ from 1.4.1`);
     // Compared as the JSON a client receives (undefined fields are not on the wire).
     assert.deepEqual(JSON.parse(JSON.stringify(tools)), s.tools, `${s.name}: tools/list differs from 1.4.1`);
   }

@@ -7,6 +7,7 @@ import { annotationsFor } from './args.js';
 import { sanitizeApiName } from './tool-utils.js';
 import { runnablesFrom, semanticToolNames } from './semantic-tools.service.js';
 import { baseTools } from './tools.service.js';
+import { instructionPartsOf, type InstructionParts } from './instructions.js';
 import type { ApiConfig, CustomToolDefinition } from '../types.js';
 
 /**
@@ -67,6 +68,8 @@ export type PreviewResult = {
   facade: string[];
   /** With details, when lazy: the tools behind `facade`, sized among themselves. */
   facade_tools?: PreviewTool[];
+  /** The text a client gets when it connects: in parts, and `sent` as a whole with its size in UTF-8. */
+  instructions: InstructionParts & { sent: string; bytes: number };
 };
 
 const LAZY_MODES: LazyMode[] = ['auto', 'on', 'off'];
@@ -96,7 +99,7 @@ export async function previewCatalog(input: PreviewInput): Promise<PreviewResult
   const server = createServer(
     serviceName, apiConfigs, new SessionService(),
     config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites,
-    { semanticRunnables, semanticCatalog: config.semanticCatalog, compactResults: config.compactResults, callerIsAgent: config.callerIsAgent }
+    { ...config, semanticRunnables }
   );
   const client = new Client({
     name: typeof input.clientName === 'string' && input.clientName !== '' ? input.clientName : 'df-admin-preview',
@@ -120,13 +123,15 @@ export async function previewCatalog(input: PreviewInput): Promise<PreviewResult
       const details = detailsOf(tools);
       return summaries.map((s, i) => ({ ...s, ...details[i] }));
     };
+    const sent = client.getInstructions() ?? '';
     return {
       tools: summary(catalog.tools),
       count: catalog.tools.length,
       bytes: catalog.bytes,
       lazy: decision,
       facade: decision === 'lazy' ? advertised.map(t => t.name) : [],
-      ...(input.details === true && decision === 'lazy' ? { facade_tools: summary(advertised) } : {})
+      ...(input.details === true && decision === 'lazy' ? { facade_tools: summary(advertised) } : {}),
+      instructions: { ...instructionPartsOf(server)!, sent, bytes: Buffer.byteLength(sent) }
     };
   } finally {
     await client.close().catch(() => undefined);

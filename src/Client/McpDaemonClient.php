@@ -204,7 +204,8 @@ class McpDaemonClient
             } else {
                 // For non-POST requests, pass config via headers (these are smaller
                 // requests like session resumption that don't carry disabled_tools).
-                $headers['X-Mcp-Config'] = json_encode($config);
+                // The instructions are only for initialize, and too long for a header.
+                $headers['X-Mcp-Config'] = json_encode(array_diff_key($config, ['instructions' => true]));
                 // The role's rules are for tool calls, which are POSTs; a header has little room.
                 $availableServices = array_map(static fn (array $s): array => array_diff_key($s, ['access' => true]), $availableServices);
                 // Always send the list, including [] — an omitted header makes

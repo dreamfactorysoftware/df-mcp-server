@@ -36,9 +36,10 @@ async function boot(env: Record<string, string>): Promise<{ proc: ChildProcess; 
   return { proc, url };
 }
 
-const envelope = (payload: unknown, lazyMode = 'off') => JSON.stringify({
+const envelope = (payload: unknown, lazyMode = 'off', config: Record<string, unknown> = {}) => JSON.stringify({
   _mcpPayload: payload,
   _mcpConfig: {
+    ...config,
     lazy_mode: lazyMode,
     custom_tools: [
       { name: 'add_numbers', description: 'Add', tool_type: 'function', enabled: true,
@@ -51,7 +52,7 @@ const envelope = (payload: unknown, lazyMode = 'off') => JSON.stringify({
   _mcpAvailableServices: [],
 });
 
-async function rpc(url: string, payload: unknown, sessionId?: string, lazyMode?: string, extraHeaders: Record<string, string> = {}) {
+async function rpc(url: string, payload: unknown, sessionId?: string, lazyMode?: string, extraHeaders: Record<string, string> = {}, config?: Record<string, unknown>) {
   const res = await fetch(`${url}/mcp/svc`, {
     method: 'POST',
     headers: {
@@ -63,7 +64,7 @@ async function rpc(url: string, payload: unknown, sessionId?: string, lazyMode?:
       ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
       ...extraHeaders,
     },
-    body: envelope(payload, lazyMode),
+    body: envelope(payload, lazyMode, config),
   });
   const text = await res.text();
   return { status: res.status, sessionId: res.headers.get('mcp-session-id'), ledger: res.headers.get('x-mcp-ledger'), body: text ? JSON.parse(text) : null };
@@ -170,4 +171,21 @@ test('MCP_STATELESS=true still selects stateless explicitly', async () => {
   try {
     assert.equal((await (await fetch(`${url}/health`)).json()).mode, 'stateless');
   } finally { proc.kill(); }
+});
+
+test('a client is told at initialize what the preview shows, in both modes', async () => {
+  for (const MCP_STATELESS of ['true', 'false']) {
+    const { proc, url } = await boot({ MCP_STATELESS });
+    try {
+      const config = { instructions: 'Amounts are in euros.', data_notice: true, standard_instructions: false };
+      const init = await rpc(url, initialize, undefined, 'off', {}, config);
+      const preview = await fetch(`${url}/mcp/catalog/preview`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mcp-Internal-Key': KEY },
+        body: JSON.stringify({ serviceName: 'svc', _mcpConfig: config, _mcpAvailableServices: [] }),
+      });
+      const { instructions } = await preview.json();
+      assert.equal(init.body.result.instructions, instructions.sent);
+      assert.match(instructions.sent, /^You are connected .*\n\nText in records, .*\n\nAmounts are in euros\.$/);
+    } finally { proc.kill(); }
+  }
 });
