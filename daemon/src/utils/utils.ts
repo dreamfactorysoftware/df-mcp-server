@@ -5,12 +5,13 @@ import { baseTools, registerDreamFactoryTools } from '../services/tools.service.
 import { FILE_TOOL_NAMES } from '../services/file-api.tools.js';
 import { registerCustomTools, functionToolsEnabled, isFunctionTool } from '../services/custom-tools.service.js';
 import { registerGlobalTools } from '../services/global-tools.service.js';
-import { createLazyState, installLazyFacade, LAZY_INSTRUCTIONS, type LazyMode } from '../services/lazy.service.js';
+import { createLazyState, installLazyFacade, lazyInstructions, type LazyMode } from '../services/lazy.service.js';
 import { installArgNormalizer } from '../services/args.js';
 import { DreamFactoryService, type DFAuthConfig } from '../services/dreamfactory.service.js';
 import { namedRunWith, registerSemanticTools, type NamedTools, type SemanticRunnable } from '../services/semantic-tools.service.js';
 import { installCompactResults, sanitizeApiName, setMentions, setNoAgent } from '../services/tool-utils.js';
 import { mentionsOf } from '../services/tool-mentions.js';
+import { DATA_NOTICE, joinInstructions, setInstructionParts, type InstructionSettings } from '../services/instructions.js';
 import { scopesFrom } from '../services/table-scope.js';
 import packageJson from '../../package.json' with { type: 'json' };
 import type { ToolStyle, ApiConfig, CustomToolDefinition } from '../types.js';
@@ -240,7 +241,7 @@ export type ParsedMcpConfig = {
   compactResults: boolean;
   /** caller_is_agent: false for a caller that is known to be no agent, who is not offered request_access. */
   callerIsAgent: boolean;
-};
+} & InstructionSettings;
 
 /** mcp_server_config booleans: only an explicit on counts (true, 1, '1', 'true'). */
 const isOn = (v: unknown): boolean => [true, 1, '1', 'true'].includes(v as any);
@@ -252,7 +253,7 @@ const isOn = (v: unknown): boolean => [true, 1, '1', 'true'].includes(v as any);
  * real session gets.
  */
 export function parseMcpConfig(mcpConfigData: unknown): ParsedMcpConfig {
-  const parsed: ParsedMcpConfig = { lazyMode: 'auto', toolStyle: 'prefixed', allowWrites: true, semanticTools: false, semanticCatalog: false, compactResults: false, callerIsAgent: true };
+  const parsed: ParsedMcpConfig = { lazyMode: 'auto', toolStyle: 'prefixed', allowWrites: true, semanticTools: false, semanticCatalog: false, compactResults: false, callerIsAgent: true, standardInstructions: true, dataNotice: false };
   if (!mcpConfigData || typeof mcpConfigData !== 'object' || Array.isArray(mcpConfigData)) {
     return parsed;
   }
@@ -275,6 +276,10 @@ export function parseMcpConfig(mcpConfigData: unknown): ParsedMcpConfig {
   parsed.compactResults = isOn(data.compact_results);
   // Not said by an older DreamFactory: then as before.
   parsed.callerIsAgent = data.caller_is_agent !== false;
+  if (typeof data.instructions === 'string') parsed.ownInstructions = data.instructions;
+  // As the column default: only an explicit off leaves the guide out.
+  parsed.standardInstructions = ![false, 0, '0', 'false'].includes(data.standard_instructions);
+  parsed.dataNotice = isOn(data.data_notice);
   if (Array.isArray(data.disabled_tools) && data.disabled_tools.length > 0) {
     parsed.disabledTools = new Set(data.disabled_tools as string[]);
     console.log(`Disabled tools (${parsed.disabledTools.size}):`, [...parsed.disabledTools]);
@@ -311,7 +316,7 @@ export type ServerOptions = {
   compactResults?: boolean;
   /** caller_is_agent: false leaves request_access out; refusals then say whom to tell. */
   callerIsAgent?: boolean;
-};
+} & InstructionSettings;
 
 export function createServer(
   serviceName: string,
@@ -368,14 +373,16 @@ export function createServer(
   });
   const modelOn = mentions.isOn('get_data_model', merged || dbApis.length === 0 ? undefined : sanitizeApiName(dbApis[0]));
 
-  const instructions = mentions.instructions([
+  const facts = mentions.instructions([
     `You are connected to the DreamFactory service "${serviceName}".`,
     allowWrites ? '' : 'THIS SERVER IS READ-ONLY: writes are disabled by the administrator. No tool can create, update or delete records or files, or execute stored procedures/functions. Do not look for such tools or ask to have them enabled — answer from reads and aggregates only.',
     hiddenCustom.length > 0 ? `${hiddenCustom.length} custom tool${hiddenCustom.length === 1 ? '' : 's'} hidden because writes are off.` : '',
     blockedFunctions.length > 0 ? `${blockedFunctions.length} function tool${blockedFunctions.length === 1 ? ' is' : 's are'} configured but not available: this server does not run function tools (the administrator has not set MCP_ALLOW_FUNCTION_TOOLS=true). Do not try to call ${blockedFunctions.map(t => t.name).join(', ')}.` : '',
     dbApis.length > 0 ? `Available database APIs: ${dbApis.join(', ')}` : '',
     fileApis.length > 0 ? `Available file storage APIs: ${fileApis.join(', ')}` : '',
-    '',
+  ].filter(Boolean).join('\n'));
+
+  const guide = mentions.instructions([
     '## Getting Started',
     semanticRunnables.length > 0 ? `Approved metrics and verified queries are also tools of their own (${semanticRunnables.length}): when a question matches one, call that tool directly instead of composing the query.` : '',
     semanticCatalog
@@ -476,8 +483,11 @@ export function createServer(
           ];
         })()
       : []),
-    ...(lazyMode !== 'off' ? [LAZY_INSTRUCTIONS.replaceAll('{prefix}', examplePrefix)] : [])
+    ...(lazyMode !== 'off' ? [lazyInstructions(merged ? undefined : examplePrefix)] : [])
   ].filter(Boolean).join('\n'));
+
+  const parts = { facts, notice: DATA_NOTICE, own: options.ownInstructions ?? '', guide };
+  const instructions = joinInstructions(parts, options);
 
   const server = new McpServer(
     {
@@ -489,6 +499,7 @@ export function createServer(
     }
   );
 
+  setInstructionParts(server, parts);
   setMentions(server, mentions);
   if (noAgent) setNoAgent(server);
 

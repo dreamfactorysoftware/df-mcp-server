@@ -7,6 +7,7 @@ import { annotationsFor } from './args.js';
 import { sanitizeApiName } from './tool-utils.js';
 import { runnablesFrom, semanticToolNames } from './semantic-tools.service.js';
 import { baseTools } from './tools.service.js';
+import { instructionPartsOf } from './instructions.js';
 const LAZY_MODES = ['auto', 'on', 'off'];
 // Every database verb any opt-in can register (get_semantics under semantic_catalog).
 const DB_VERBS = new Set(baseTools({ semanticCatalog: true }).map(t => t.name));
@@ -28,7 +29,7 @@ export async function previewCatalog(input) {
         : [];
     const semanticNames = semanticToolNames(semanticRunnables, apiConfigs, config.toolStyle);
     const semantic = new Map(semanticRunnables.map((r, i) => [semanticNames[i], r.service]));
-    const server = createServer(serviceName, apiConfigs, new SessionService(), config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites, { semanticRunnables, semanticCatalog: config.semanticCatalog, compactResults: config.compactResults, callerIsAgent: config.callerIsAgent });
+    const server = createServer(serviceName, apiConfigs, new SessionService(), config.disabledTools, config.customTools, config.lazyMode, config.toolStyle, config.allowWrites, { ...config, semanticRunnables });
     const client = new Client({
         name: typeof input.clientName === 'string' && input.clientName !== '' ? input.clientName : 'df-admin-preview',
         version: '0'
@@ -52,13 +53,15 @@ export async function previewCatalog(input) {
             const details = detailsOf(tools);
             return summaries.map((s, i) => ({ ...s, ...details[i] }));
         };
+        const sent = client.getInstructions() ?? '';
         return {
             tools: summary(catalog.tools),
             count: catalog.tools.length,
             bytes: catalog.bytes,
             lazy: decision,
             facade: decision === 'lazy' ? advertised.map(t => t.name) : [],
-            ...(input.details === true && decision === 'lazy' ? { facade_tools: summary(advertised) } : {})
+            ...(input.details === true && decision === 'lazy' ? { facade_tools: summary(advertised) } : {}),
+            instructions: { ...instructionPartsOf(server), sent, bytes: Buffer.byteLength(sent) }
         };
     }
     finally {

@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace DreamFactory\Core\McpServer\Http\Controllers;
 
+use DreamFactory\Core\Exceptions\BadRequestException;
 use DreamFactory\Core\Http\Controllers\Controller;
 use DreamFactory\Core\McpServer\Client\McpDaemonClient;
 use DreamFactory\Core\McpServer\Enums\McpServiceTypes;
+use DreamFactory\Core\McpServer\Models\McpServerConfig;
 use DreamFactory\Core\McpServer\Support\DaemonTarget;
 use DreamFactory\Core\McpServer\Support\RoleSession;
 use DreamFactory\Core\McpServer\Support\SignInRole;
@@ -41,6 +43,11 @@ use Illuminate\Support\Facades\Schema;
  * approved_meanings says how many approved entries the semantic catalog has
  * for each database behind the server, and whether a new server is best
  * created with semantic_catalog on. Servers that exist stay as they are.
+ *
+ * `instructions` is the text a client gets when it connects, in its parts and
+ * as a whole. The request can carry changes that are not saved yet; with
+ * only=instructions it is the whole answer. For a System API MCP server the
+ * list is the same for everybody, so there is no role to name.
  */
 class InternalMcpCatalogController extends Controller
 {
@@ -49,8 +56,8 @@ class InternalMcpCatalogController extends Controller
     /** Table names per database in the administrator's part; table_count has them all. */
     private const TABLES_LISTED = 500;
 
-    /** Settings a server that does not exist yet can be asked about with; the rest is as in a new one. */
-    private const DRAFT_FLAGS = ['allow_writes', 'semantic_catalog', 'semantic_tools', 'compact_results', 'sign_in_role_choice'];
+    /** Switches that can be asked about before they are saved. */
+    private const DRAFT_FLAGS = ['allow_writes', 'semantic_catalog', 'semantic_tools', 'compact_results', 'sign_in_role_choice', 'drafts_only'];
 
     private const MEANINGS = 'semantic_entry';
     private const ENRICHER = 'DreamFactory\\Core\\Semantic\\Enricher\\SemanticModelEnricher';
@@ -67,8 +74,18 @@ class InternalMcpCatalogController extends Controller
         if ($service === null && $draft === null) {
             return $this->fail(404, 'MCP service not found.');
         }
-        if ($service !== null && $service->getType() !== McpServiceTypes::DATA) {
-            return $this->fail(400, 'Only data-plane MCP services (type "mcp") have a backend tool catalog to preview.');
+        $type = $service === null ? McpServiceTypes::DATA : $service->getType();
+        if (!McpServiceTypes::isEndpoint($type)) {
+            return $this->fail(400, 'Only MCP services have a tool catalog to preview.');
+        }
+        try {
+            $told = self::told($request);
+        } catch (BadRequestException $e) {
+            return $this->fail(400, $e->getMessage());
+        }
+        $onlyInstructions = $request->get('only') === 'instructions';
+        if ($type !== McpServiceTypes::DATA) {
+            return $this->system($request, $service, $told, $onlyInstructions);
         }
 
         $appId = $request->get('app_id');
@@ -88,7 +105,7 @@ class InternalMcpCatalogController extends Controller
             }
         }
         $administrator = $request->boolean('administrator');
-        if ($roleId === null && !$administrator) {
+        if ($roleId === null && !$administrator && !$onlyInstructions) {
             return $this->fail(400, 'role_id or app_id is required.');
         }
 
@@ -109,16 +126,16 @@ class InternalMcpCatalogController extends Controller
             return $this->fail(503, $target['disabled_message']);
         }
 
-        $config = $service === null ? $draft : $service->getConfig();
-        $config = is_array($config) ? $config : [];
+        $config = $service === null ? $draft + ['data_notice' => true] : $service->getConfig();
+        $config = $told + ($onlyInstructions ? self::settings($request) : []) + (is_array($config) ? $config : []);
         $config['caller_is_agent'] = McpDaemonClient::isForAgent($appId, $roleId);
         $name = $service === null ? 'preview' : $service->getName();
         $lazyMode = (string) $request->get('lazy_mode', '');
         $lazyMode = in_array($lazyMode, self::LAZY_MODES, true) ? $lazyMode : null;
-        $clientName = trim((string) $request->get('client', '')) ?: 'df-admin-preview';
+        $clientName = self::clientName($request);
 
         // The switches of a draft describe it; there is nothing yet that they would change.
-        [$planned, $approve] = $service === null ? [null, []] : self::planned($request);
+        [$planned, $approve] = $service === null || $onlyInstructions ? [null, []] : self::planned($request);
 
         // Resolve the catalog and the verb masks AS the previewed role, then
         // hand the admin their own session back. Without a role the preview is
@@ -153,6 +170,15 @@ class InternalMcpCatalogController extends Controller
         if (isset($preview['error'])) {
             return $this->fail((int) ($preview['status'] ?? 502), (string) $preview['error']);
         }
+        $answer = [
+            'service' => $service === null ? null : self::named($service),
+            'role'    => $roleInfo === null ? null : ['id' => (int) $roleInfo['id'], 'name' => $roleInfo['name'] ?? null, 'is_active' => $roleActive],
+            'app_id'  => $appId,
+            'client'  => $clientName,
+        ];
+        if ($onlyInstructions) {
+            return response()->json($answer + ['instructions' => $preview['instructions'] ?? null]);
+        }
         if ($planned !== null) {
             $then = (new McpDaemonClient($target['url']))->catalogPreview(
                 $name, $planned + $config, $availableServices, $clientName, $lazyMode, $semanticsThen
@@ -168,16 +194,98 @@ class InternalMcpCatalogController extends Controller
             $preview['administrator'] = self::administrator($tables, $unread, $config);
         }
 
-        return response()->json([
-            'service'    => $service === null ? null : ['id' => $service->getServiceId(), 'name' => $service->getName(), 'type' => $service->getType()],
-            'role'       => $roleInfo === null ? null : ['id' => (int) $roleInfo['id'], 'name' => $roleInfo['name'] ?? null, 'is_active' => $roleActive],
-            'app_id'     => $appId,
-            'client'     => $clientName,
+        return response()->json($answer + [
             'lazy_mode'  => $lazyMode ?? ($config['lazy_mode'] ?? 'auto'),
             'tool_style' => $config['tool_style'] ?? 'prefixed',
             'backends'   => $backends,
             'approved_meanings' => self::approvedMeanings($availableServices),
         ] + $preview);
+    }
+
+    /**
+     * The same for a System API MCP server: its daemon has the tools and the
+     * text, and nothing of them depends on who connects.
+     *
+     * @param array<string, mixed> $told see told()
+     */
+    private function system(Request $request, object $service, array $told, bool $onlyInstructions): JsonResponse
+    {
+        $target = DaemonTarget::forServiceType(McpServiceTypes::SYSTEM);
+        if (!$target['enabled']) {
+            return $this->fail(503, $target['disabled_message']);
+        }
+        $stored = $service->getConfig();
+        $clientName = self::clientName($request);
+        $preview = (new McpDaemonClient($target['url']))->catalogPreview(
+            $service->getName(), $told + self::settings($request) + (is_array($stored) ? $stored : []), [], $clientName, details: true
+        );
+        if (isset($preview['error'])) {
+            return $this->fail((int) ($preview['status'] ?? 502), (string) $preview['error']);
+        }
+
+        return response()->json(['service' => self::named($service), 'role' => null, 'app_id' => null, 'client' => $clientName]
+            + ($onlyInstructions ? ['instructions' => $preview['instructions'] ?? null] : $preview));
+    }
+
+    /** @return array{id: int, name: string, type: string} */
+    private static function named(object $service): array
+    {
+        return ['id' => $service->getServiceId(), 'name' => $service->getName(), 'type' => $service->getType()];
+    }
+
+    private static function clientName(Request $request): string
+    {
+        return trim((string) $request->get('client', '')) ?: 'df-admin-preview';
+    }
+
+    /**
+     * What a client is told, as far as the request says it.
+     *
+     * @return array<string, mixed>
+     * @throws BadRequestException when the text could not be saved
+     */
+    private static function told(Request $request): array
+    {
+        $told = $request->has('instructions') ? ['instructions' => McpServerConfig::ownInstructions($request->get('instructions'))] : [];
+
+        return $told + self::flags($request, ['standard_instructions', 'data_notice']);
+    }
+
+    /**
+     * The other settings, as far as the request says them.
+     *
+     * @return array<string, mixed>
+     */
+    private static function settings(Request $request): array
+    {
+        $settings = [];
+        foreach (['exposed_services', 'disabled_tools'] as $list) {
+            if ($request->has($list)) {
+                $settings[$list] = AvailableServices::names($request->get($list));
+            }
+        }
+        if (in_array($request->get('tool_style'), ['merged', 'prefixed'], true)) {
+            $settings['tool_style'] = $request->get('tool_style');
+        }
+
+        return $settings + self::flags($request, self::DRAFT_FLAGS);
+    }
+
+    /**
+     * @param string[] $names
+     * @return array<string, bool>
+     */
+    private static function flags(Request $request, array $names): array
+    {
+        $flags = [];
+        foreach ($names as $name) {
+            $value = AvailableServices::boolOrNull($request->get($name));
+            if ($value !== null) {
+                $flags[$name] = $value;
+            }
+        }
+
+        return $flags;
     }
 
     /**
@@ -188,26 +296,12 @@ class InternalMcpCatalogController extends Controller
      */
     private static function draft(Request $request): ?array
     {
-        $exposed = AvailableServices::names($request->get('exposed_services'));
-        if ($exposed === []) {
+        $settings = self::settings($request);
+        if (empty($settings['exposed_services'])) {
             return null;
         }
-        $config = ['exposed_services' => $exposed, 'tool_style' => 'merged', 'lazy_mode' => 'auto'];
-        if (in_array($request->get('tool_style'), ['merged', 'prefixed'], true)) {
-            $config['tool_style'] = $request->get('tool_style');
-        }
-        $disabled = AvailableServices::names($request->get('disabled_tools'));
-        if ($disabled !== []) {
-            $config['disabled_tools'] = $disabled;
-        }
-        foreach (self::DRAFT_FLAGS as $flag) {
-            $value = AvailableServices::boolOrNull($request->get($flag));
-            if ($value !== null) {
-                $config[$flag] = $value;
-            }
-        }
 
-        return $config;
+        return array_replace(['exposed_services' => [], 'tool_style' => 'merged', 'lazy_mode' => 'auto'], $settings);
     }
 
     /**
